@@ -616,8 +616,9 @@ same workflow file over it again repeats work whose result is known.
   1. the push is the first attempt of a push to the default branch, and the
      pushed commit is a merge whose first parent is the previous head
      (`before`);
-  2. `base` (the scope's base) has a successful run of the same workflow file
-     on the default branch (`green_base`);
+  2. `base` (the scope's base) has a successful push or schedule run on the
+     default branch of the same workflow file, or of `history-workflow` when
+     set (`green_base`);
   3. the latest validation run (pull_request or workflow_dispatch, from this
      repository) of that workflow for the merge's second parent completed
      successfully and was last updated within `max-age-hours` (168, the
@@ -749,6 +750,15 @@ first job of its own, without `required`, and gates every other job on
 `needs.<job>.outputs.reused != 'true'` with `!cancelled()` so they still run
 when that job is skipped on pull requests.
 
+**A validation workflow that runs only on pull requests.** Its runs hold the
+receipts, but it has no trunk runs, so on its own no `base` is ever green and
+verify never reuses anything. When another workflow runs on every push to
+the default branch and calls it (`push.yml` calling `ci.yml`), the push
+workflow's runs are the trunk history: the scope in `ci.yml` takes
+`workflow: push.yml` and `jobs-workflow: ci.yml`, and verify takes
+`workflow: ci.yml` and `history-workflow: push.yml`, so `base` is green when
+a `push.yml` run, and the `ci.yml` it called, passed on it.
+
 Inputs: `mode` (`record` or `verify`, required), `results` (record:
 `toJSON(needs)`), `path` (`.`, the checkout's directory, as for scope),
 `required` (verify: a JSON array or one job ID per line), `base` (verify: the
@@ -757,7 +767,9 @@ scope's outputs of those names), `variables` (`toJSON(vars)`, default `{}`;
 pass the same in both modes), `workflow` (the workflow file holding the
 receipts, default the running workflow; a workflow called with
 `workflow_call` sees its caller's file, so it names its own, for example
-`ci.yml`), `name` (`acceptance`), `max-age-hours` (`168`, at most the
+`ci.yml`), `history-workflow` (verify: the workflow file whose successful
+push or schedule runs on the default branch show `base` green; default
+`workflow`), `name` (`acceptance`), `max-age-hours` (`168`, at most the
 receipts' retention), `token` (`github.token`; verify needs `actions: read`
 and `contents: read`) and `endpoint` (default `CI_ARTIFACT_ENDPOINT`). Both
 modes need the commit checked out (a shallow clone is enough), `id-token:
@@ -797,8 +809,10 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
   jobs' shown names collide.
 - `workflow_dispatch takes inputs`: a dispatched run is not reused in this
   workflow.
-- `has no green run`: the scope's base did not pass the workflow (re-run its
-  trunk run, or wait for the next push).
+- `has no green run of <file>`: the scope's base did not pass that workflow
+  (re-run its trunk run, or wait for the next push). If `<file>` runs only on
+  pull requests, it never has one: set `history-workflow` to the workflow
+  that runs it on every push.
 - `the receipt does not match this push (<fields>)`: a receipt from another
   workflow, variables digest or attempt, or an older receipt version.
 - `acceptance evidence unavailable`: names the API or gateway error.
