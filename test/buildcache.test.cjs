@@ -9,25 +9,25 @@ const {buildCache, nodeCount, refScope} = require('../lib/buildcache.cjs');
 
 const MAIN = {name: 'push', ref: 'refs/heads/main', defaultBranch: 'main'};
 const PR = {name: 'pull_request', ref: 'refs/pull/42/merge', number: 42, defaultBranch: 'main'};
-const REGISTRY = {registry: 'harbor.example.com', repository: 'karsto/buildcache/server', scope: 'server',
+const REGISTRY = {registry: 'harbor.example.com', repository: 'example/buildcache/server', scope: 'server',
   platforms: '', mode: 'max', nodes: 1};
 const EXPORT = ',mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true';
 
 test('the default branch writes and reads the shared tag', () => {
   assert.deepEqual(buildCache({...REGISTRY, event: MAIN}), {
     backend: 'registry',
-    cacheFrom: ['type=registry,ref=harbor.example.com/karsto/buildcache/server:server'],
-    cacheTo: 'type=registry,ref=harbor.example.com/karsto/buildcache/server:server' + EXPORT
+    cacheFrom: ['type=registry,ref=harbor.example.com/example/buildcache/server:server'],
+    cacheTo: 'type=registry,ref=harbor.example.com/example/buildcache/server:server' + EXPORT
   });
 });
 
 test('a pull request writes its own tag and reads it before the default branch\'s', () => {
   const cache = buildCache({...REGISTRY, event: PR});
   assert.deepEqual(cache.cacheFrom, [
-    'type=registry,ref=harbor.example.com/karsto/buildcache/server:server--pr-42',
-    'type=registry,ref=harbor.example.com/karsto/buildcache/server:server'
+    'type=registry,ref=harbor.example.com/example/buildcache/server:server--pr-42',
+    'type=registry,ref=harbor.example.com/example/buildcache/server:server'
   ]);
-  assert.equal(cache.cacheTo, 'type=registry,ref=harbor.example.com/karsto/buildcache/server:server--pr-42' + EXPORT);
+  assert.equal(cache.cacheTo, 'type=registry,ref=harbor.example.com/example/buildcache/server:server--pr-42' + EXPORT);
 });
 
 test('other refs never write the default branch\'s tag', () => {
@@ -65,10 +65,10 @@ test('without a registry the GitHub cache keeps its own branch scoping', () => {
 test('invalid inputs fail', () => {
   for (const [override, message] of [
     [{registry: 'https://harbor.example.com'}, /host\[:port\]/],
-    [{registry: 'harbor.example.com/karsto'}, /host\[:port\]/],
-    [{repository: 'Karsto/Cache'}, /lower-case repository path/],
+    [{registry: 'harbor.example.com/example'}, /host\[:port\]/],
+    [{repository: 'Example/Cache'}, /lower-case repository path/],
     [{repository: ''}, /lower-case repository path/],
-    [{registry: '', repository: 'karsto/cache'}, /repository needs a registry/],
+    [{registry: '', repository: 'example/cache'}, /repository needs a registry/],
     [{mode: 'all'}, /mode must be max or min/],
     [{scope: '***'}, /scope must contain/],
     [{scope: 'x'.repeat(200)}, /at most 128 characters/],
@@ -108,12 +108,12 @@ async function runAction(t, inputs, event) {
 test('packaged action writes the references and refuses a split multi-platform cache', async t => {
   const pr = {name: 'pull_request', ref: 'refs/pull/7/merge',
     payload: {pull_request: {number: 7}, repository: {default_branch: 'main'}}};
-  const ok = await runAction(t, {registry: 'harbor.example.com', repository: 'home-ops-internal/buildcache/tools',
+  const ok = await runAction(t, {registry: 'harbor.example.com', repository: 'ops-internal/buildcache/tools',
     scope: 'tools', platforms: 'linux/amd64', mode: 'max'}, pr);
   assert.equal(ok.code, 0, ok.stderr);
-  assert.match(ok.output, /cache-to<<[^\n]+\ntype=registry,ref=harbor\.example\.com\/home-ops-internal\/buildcache\/tools:tools--linux-amd64--pr-7,/);
+  assert.match(ok.output, /cache-to<<[^\n]+\ntype=registry,ref=harbor\.example\.com\/ops-internal\/buildcache\/tools:tools--linux-amd64--pr-7,/);
   assert.match(ok.stdout, /BuildKit cache: registry/);
-  const split = await runAction(t, {registry: 'harbor.example.com', repository: 'home-ops-internal/buildcache/tools',
+  const split = await runAction(t, {registry: 'harbor.example.com', repository: 'ops-internal/buildcache/tools',
     scope: 'tools', platforms: 'linux/amd64,linux/arm64', mode: 'max'}, pr);
   assert.equal(split.code, 1);
   assert.match(split.stderr, /builder with 2 nodes/);

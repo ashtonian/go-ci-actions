@@ -25,7 +25,7 @@ detects them and exports the plugin variables. Modules stay in the GitHub
 cache, saved once per workload and manifest set.
 
 The module proxy mode exists because the remote backend's module archives
-became the eviction. On 2026-11-09 Karsto's cache held 13.6 GB against the
+became the eviction. On 2026-11-09 a consumer's cache held 13.6 GB against the
 10 GB limit, 11.3 GB of it in eleven per-workload module archives of about
 1 GB, each restored whole by every Go job in 17-35 seconds. Archive sharing
 cannot be fixed in keys alone (#6): a partial first writer seeds every later
@@ -51,12 +51,12 @@ existing archive fallback; invalid published configuration fails explicitly.
 
 Setup does no work for an archive that does not exist. With the remote
 backend and a ready module proxy nothing is archived. Measured on 2026-11-22,
-hashing every manifest in the workspace took 6.8-7.3 s in estavelle jobs that
-check out gox and karsto beside it, and walking the plugin directory and module
-cache after the job covered 9.8 GB on estavelle's build job, for a key and
-sizes nothing uses. So the identity step computes the digest only when an
-archive needs a key, over the module go-version-file names rather than the
-whole workspace, and the post step walks only archived directories.
+hashing every manifest in the workspace took 6.8-7.3 s in a consumer's jobs,
+which check out two sibling repositories beside it, and walking the plugin
+directory and module cache after the job covered 9.8 GB on its build job, for
+a key and sizes nothing uses. So the identity step computes the digest only
+when an archive needs a key, over the module go-version-file names rather than
+the whole workspace, and the post step walks only archived directories.
 
 Test results are reused across checkouts by making file modification times a
 function of content. go test keys the files a test reads by path, size, mode

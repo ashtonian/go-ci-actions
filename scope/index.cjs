@@ -18,7 +18,7 @@ function git(repo, args, options = {}) {
     stdio: ['ignore', 'pipe', 'pipe'], ...options});
 }
 // The checkout: path under the workspace, the workspace itself by default.
-// A repository whose go.mod replaces siblings (../gox) is checked out in a
+// A repository whose go.mod replaces siblings (../lib) is checked out in a
 // subdirectory, with the siblings beside it.
 function checkoutDir(workspace, relative) {
   if (!workspace || !path.isAbsolute(workspace)) throw new Error('GITHUB_WORKSPACE must be an absolute path');

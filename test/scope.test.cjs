@@ -28,20 +28,20 @@ test('globs: ** spans directories, * and ? stay in one segment, dots match', () 
 });
 
 test('a "!" glob excludes what the other globs include, wherever it appears', () => {
-  // karsto's scopes: karsto/** without the web app, docs, tests and testdata.
-  const karsto = matcher(['karsto/**', '!karsto/web/**', '!**/*.md', '!**/*_test.go', '!**/testdata/**']);
-  for (const file of ['karsto/main.go', 'karsto/pkg/x/y.go']) assert.ok(karsto(file), file);
-  for (const file of ['karsto/web/app.ts', 'karsto/README.md', 'karsto/pkg/x_test.go', 'karsto/pkg/testdata/a.json', 'other/main.go']) {
-    assert.ok(!karsto(file), file);
+  // An app's scopes: app/** without its web app, docs, tests and testdata.
+  const app = matcher(['app/**', '!app/web/**', '!**/*.md', '!**/*_test.go', '!**/testdata/**']);
+  for (const file of ['app/main.go', 'app/pkg/x/y.go']) assert.ok(app(file), file);
+  for (const file of ['app/web/app.ts', 'app/README.md', 'app/pkg/x_test.go', 'app/pkg/testdata/a.json', 'other/main.go']) {
+    assert.ok(!app(file), file);
   }
   assert.ok(matcher(['!docs/**', '**'])('src/a.go'), 'order does not matter');
   assert.ok(!matcher(['!docs/**', '**'])('docs/a.md'));
   assert.throws(() => matcher(['!**/*.md'], 'job docs'), /job docs has "!" excludes but nothing to include/);
   assert.throws(() => matcher(['!/abs', 'a']), /glob/);
-  const config = parseConfig(JSON.stringify({go: {paths: ['karsto/**', '!karsto/web/**'], go: ['./...']}}), '.github/**\n!.github/ISSUE_TEMPLATE/**\n');
-  assert.ok(config.jobs[0].paths('karsto/a.go') && !config.jobs[0].paths('karsto/web/a.ts'));
+  const config = parseConfig(JSON.stringify({go: {paths: ['app/**', '!app/web/**'], go: ['./...']}}), '.github/**\n!.github/ISSUE_TEMPLATE/**\n');
+  assert.ok(config.jobs[0].paths('app/a.go') && !config.jobs[0].paths('app/web/a.ts'));
   assert.ok(config.shared('.github/workflows/ci.yml') && !config.shared('.github/ISSUE_TEMPLATE/bug.md'));
-  assert.throws(() => parseConfig(JSON.stringify({go: {paths: ['!karsto/web/**'], go: ['./...']}}), ''), /job go has "!" excludes/);
+  assert.throws(() => parseConfig(JSON.stringify({go: {paths: ['!app/web/**'], go: ['./...']}}), ''), /job go has "!" excludes/);
 });
 
 test('each selected job records what it checks', () => {
@@ -455,23 +455,22 @@ test('packaged action works on a checkout in a subdirectory beside a replaced si
   let go = true;
   try { execFileSync('go', ['version'], {stdio: 'ignore'}); } catch { go = false; }
   if (!go && !process.env.GITHUB_ACTIONS) return t.skip('go is not on PATH');
-  // estavelle's layout: the repository at estavelle/, and gox/ beside it,
-  // which its go.mod replaces.
+  // The repository at app/, and lib/ beside it, which its go.mod replaces.
   const checkout = repository(t, {
-    'go.mod': 'module example.com/est\n\ngo 1.22\n\nrequire example.com/gox v0.0.0\n\nreplace example.com/gox => ../gox\n',
-    'a/a.go': 'package a\n\nimport _ "example.com/gox/lib"\n',
-    'b/b.go': 'package b\n\nimport _ "example.com/est/a"\n',
+    'go.mod': 'module example.com/app\n\ngo 1.22\n\nrequire example.com/lib v0.0.0\n\nreplace example.com/lib => ../lib\n',
+    'a/a.go': 'package a\n\nimport _ "example.com/lib"\n',
+    'b/b.go': 'package b\n\nimport _ "example.com/app/a"\n',
     'docs/guide.md': 'guide\n',
-  }, {'a/a.go': 'package a\n\nimport _ "example.com/gox/lib"\n\nconst X = 1\n'});
+  }, {'a/a.go': 'package a\n\nimport _ "example.com/lib"\n\nconst X = 1\n'});
   const workspace = path.join(checkout.root, 'ws');
   fs.mkdirSync(workspace);
-  fs.renameSync(checkout.workspace, path.join(workspace, 'estavelle'));
-  write(path.join(workspace, 'gox'), {'go.mod': 'module example.com/gox\n\ngo 1.22\n', 'lib/lib.go': 'package lib\n'});
+  fs.renameSync(checkout.workspace, path.join(workspace, 'app'));
+  write(path.join(workspace, 'lib'), {'go.mod': 'module example.com/lib\n\ngo 1.22\n', 'lib.go': 'package lib\n'});
   const repo = {...checkout, workspace};
   const jobs = JSON.stringify({test: {go: ['./...']}, docs: ['docs/**']});
   const {outputs} = await runScope(t, repo, {event: 'pull_request',
     payload: {pull_request: {head: {sha: checkout.head}, base: {sha: checkout.base}, labels: []}},
-    inputs: {INPUT_JOBS: jobs, INPUT_PATH: 'estavelle', 'INPUT_GO-IGNORE': 'docs/**'}});
+    inputs: {INPUT_JOBS: jobs, INPUT_PATH: 'app', 'INPUT_GO-IGNORE': 'docs/**'}});
   assert.equal(outputs.base, checkout.base);
   assert.deepEqual(JSON.parse(outputs.jobs), ['test']);
   assert.deepEqual(JSON.parse(outputs['go-packages']), {'.': ['./a', './b']});
