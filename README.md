@@ -84,7 +84,7 @@ cache*). golangci-lint (v2.15.0, `computeGoModSalt`) also salts every key with
 the run's `--build-tags` and the whole content of the module's `go.mod`: lint
 runs with different tags share no analyses, and any change to a module's
 `go.mod`, a comment included, re-lints that module cold until a trusted-ref run
-stores its new entries. Measured in a Karsto pull request that bumped one
+stores its new entries. Measured in a consumer's pull request that bumped one
 dependency in its `go.mod`: every lookup for that module missed.
 
 Job containers can consume the same runner-owned setup through the mounted
@@ -174,8 +174,8 @@ time derived from its bytes, after checkout and before any test runs:
 The log line reports the files, links and directories stamped and the time
 taken. The cost is one read of the tracked bytes by setup plus one by Git's
 refresh, which rehashes every re-timed file: in a Linux container on 4 CPUs,
-a 62,950-file, 952 MB checkout (gox, 921 MB of it `bench-results/`) took
-3.0 s, 2.0 s of it the refresh; this repository's checkout takes tens of
+a consumer's 62,950-file, 952 MB checkout (921 MB of it benchmark results)
+took 3.0 s, 2.0 s of it the refresh; this repository's checkout takes tens of
 milliseconds. A job that runs no `go test` can set test-input-mtimes `off`.
 
 **What callers keep forced.** Content-derived times make a cached result as
@@ -339,7 +339,7 @@ registry.
   uses: ashtonian/go-ci-actions/buildx-cache@FULL_COMMIT_SHA
   with:
     registry: ${{ secrets.HARBOR_REGISTRY }}
-    repository: karsto/buildcache/server
+    repository: example/buildcache/server
     platforms: linux/amd64
 - uses: docker/build-push-action@<sha>
   with:
@@ -428,7 +428,7 @@ changed".
   job's `paths`, `shared` and `go-ignore`, a glob starting with `!` excludes:
   a file matches the list when it matches one of its globs and none of its
   `!` globs, wherever they appear (dorny/paths-filter's `some-with-excludes`),
-  for example `["karsto/**", "!karsto/web/**", "!**/*.md"]`. A list of only
+  for example `["app/**", "!app/web/**", "!**/*.md"]`. A list of only
   `!` globs fails the step.
 - **Go packages.** When a job names Go package patterns (`./...`, `./dir/...`,
   `./dir`, `.`, relative to `go-directory`), the scope loads the package graph
@@ -449,7 +449,7 @@ changed".
   `go-ignore`, never code inputs. Grep the tests for `ReadFile`, `Open` and
   `Glob` of relative paths before narrowing either list.
 - **Binaries.** A job that tests built binaries (a compliance suite, a soak,
-  a release snapshot) names them in `go-binaries` (`["./cmd/estavelled"]`,
+  a release snapshot) names them in `go-binaries` (`["./cmd/appd"]`,
   relative to `go-directory`) instead of `go`. It runs when a file the
   binaries' build reads changed: the GoFiles, CgoFiles, SFiles, CFiles,
   HFiles, SysoFiles and EmbedFiles of every package in their `go list -deps`
@@ -545,8 +545,8 @@ here; one whose own runs are the history, called by a release, sets
 `lookback` (20, 1-100), `path` (`.`: the checkout's directory under the
 workspace, as actions/checkout's `path`; git runs there and the workflow
 files, every glob, `files` and `go-directory` are relative to it, so a
-repository whose go.mod replaces siblings such as `../gox` can be checked out
-at `estavelle/` beside them), `go-directory` (`.`), `go-tags` (tag sets, one
+repository whose go.mod replaces siblings such as `../lib` can be checked out
+at `app/` beside them), `go-directory` (`.`), `go-tags` (tag sets, one
 per line), `go-builds`,
 `go-ignore`, `go-owners` (JSON, glob to package directories) and `token`
 (`github.token`; needs `actions: read` for a push and `contents: read`).
@@ -937,7 +937,7 @@ successful cross-job save/restore, matrix isolation, failed-job
 save suppression, restore-only and disabled modes, and the remote backend's
 plugin environment (GOLANGCI_LINT_CACHEPROG included) and modules-only archive, a ready module proxy's GOPROXY and
 build-only archive, and the fallback when the proxy does not answer. A real
-job-container check uses Karsto's pinned Playwright runtime to verify remote
+job-container check uses a pinned Playwright runtime image to verify remote
 object reuse from fresh local directories, and that a module proxy the runner
 bundle declares is the one in use. The remote contract also checks that the
 module archive key hashes only the manifests under go-version-file's
