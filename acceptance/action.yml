@@ -20,13 +20,16 @@ inputs:
     description: "verify: the scope action's parent-selections output, what each job checks measured from the merge's first parent, as the pull request's run measured it. A job is reused only when that covers its selections entry. Without it, a job is reused only when base is the merge's parent."
     default: ""
   base:
-    description: "verify: the scope action's base output, the commit required and selections were measured from. With selections, reuse needs a green trunk run of the workflow on it; without selections it is ignored and the merge's parent must have one."
+    description: "verify: the scope action's base output, the commit required and selections were measured from. With selections, reuse needs a green trunk run of history-workflow (default workflow) on it; without selections it is ignored and the merge's parent must have one."
     default: ""
   variables:
     description: "toJSON(vars). A receipt recorded under other repository variables is not reused."
     default: "{}"
   workflow:
     description: "Workflow file whose pull request runs hold the receipts. Empty is the running workflow; a called workflow names its own file."
+    default: ""
+  history-workflow:
+    description: "verify: workflow file whose successful push or schedule runs on the default branch prove base green. Empty is workflow; a workflow that runs only on pull requests names the one that runs it on every push."
     default: ""
   path:
     description: "The checkout's directory under the workspace, as actions/checkout's path; the commit is read there."
@@ -54,7 +57,7 @@ outputs:
     description: "verify: JSON array of the required jobs the push still runs: those the pull request's run did not pass on a covering selection, all of them without evidence, none when reused. Empty without required."
     value: ${{ steps.acceptance.outputs.remaining }}
   green_base:
-    description: "verify: true when base (or, without it, the merge's parent) has a green run of the workflow on the default branch, false when not (no reuse), empty when unscoped or when verify stopped before asking."
+    description: "verify: true when base (or, without it, the merge's parent) has a green run of history-workflow (default workflow) on the default branch, false when not (no reuse), empty when unscoped or when verify stopped before asking."
     value: ${{ steps.acceptance.outputs.green_base }}
 runs:
   using: composite
@@ -71,6 +74,7 @@ runs:
         INPUT_PARENT_SELECTIONS: ${{ inputs.parent-selections }}
         INPUT_VARIABLES: ${{ inputs.variables }}
         INPUT_WORKFLOW: ${{ inputs.workflow }}
+        INPUT_HISTORY_WORKFLOW: ${{ inputs.history-workflow }}
         INPUT_NAME: ${{ inputs.name }}
         INPUT_MAX_AGE_HOURS: ${{ inputs.max-age-hours }}
         INPUT_ENDPOINT: ${{ inputs.endpoint }}
