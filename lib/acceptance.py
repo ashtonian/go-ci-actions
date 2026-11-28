@@ -67,20 +67,31 @@ def commit(ref="HEAD"):
     return {"sha": sha, "parents": parents, "tree": tree}
 
 
+def workflow_file(input_name, name):
+    """The path of a workflow file named by an input, as a file name or a path."""
+    path = name if name.startswith(".github/") else ".github/workflows/" + name
+    if not WORKFLOW_PATH.fullmatch(path):
+        raise ValueError(f"{input_name} must be a file under .github/workflows: " + path)
+    return path
+
+
 def workflow_path(env):
     """The workflow file whose runs hold receipts: the input, else the running workflow."""
     name = artifact.input_value("workflow").strip()
     if name:
-        path = name if name.startswith(".github/") else ".github/workflows/" + name
-    else:
-        ref = env.get("GITHUB_WORKFLOW_REF", "")
-        prefix = env["GITHUB_REPOSITORY"] + "/"
-        if not ref.startswith(prefix) or "@" not in ref:
-            raise ValueError("GITHUB_WORKFLOW_REF does not name a workflow of this repository")
-        path = ref[len(prefix):].split("@", 1)[0]
-    if not WORKFLOW_PATH.fullmatch(path):
-        raise ValueError("workflow must be a file under .github/workflows: " + path)
-    return path
+        return workflow_file("workflow", name)
+    ref = env.get("GITHUB_WORKFLOW_REF", "")
+    prefix = env["GITHUB_REPOSITORY"] + "/"
+    if not ref.startswith(prefix) or "@" not in ref:
+        raise ValueError("GITHUB_WORKFLOW_REF does not name a workflow of this repository")
+    return workflow_file("workflow", ref[len(prefix):].split("@", 1)[0])
+
+
+def history_workflow():
+    """The workflow file whose trunk runs prove the base green, when the
+    input names one; None is the receipts' workflow."""
+    name = artifact.input_value("history-workflow").strip()
+    return workflow_file("history-workflow", name) if name else None
 
 
 def variables_digest():
@@ -378,6 +389,7 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
     selections = job_selections("selections")
     parent_selections = job_selections("parent-selections")
     max_age = max_age_hours() * 3600
+    history = history_workflow()
     if env.get("GITHUB_EVENT_NAME") != "push":
         return Verdict(False, "only a push reuses pull request validation")
     green_base = None
@@ -395,6 +407,10 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         before, head = source["parents"]
         repository = env["GITHUB_REPOSITORY"]
         workflow = workflow_path(env)
+        # A workflow that runs only on pull requests has no trunk runs: its
+        # green history is another workflow's, such as one that calls it on
+        # every push.
+        history = history or workflow
         api = api or GitHub(env)
         # The push needs only the required jobs because every other job's
         # inputs are unchanged since the commit they were measured from, so
@@ -407,11 +423,11 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         if required is not None:
             checked = base if selections is not None else before
         if checked:
-            green_base = bool(green_runs(api, workflow, checked, branch, repository, env.get("GITHUB_RUN_ID", "")))
+            green_base = bool(green_runs(api, history, checked, branch, repository, env.get("GITHUB_RUN_ID", "")))
             if not green_base:
                 what = f"the scope's base {checked}" if selections is not None \
                     else f"the merge's parent {checked} (no selections given)"
-                return Verdict(False, f"{what} has no green run of {Path(workflow).name}: "
+                return Verdict(False, f"{what} has no green run of {Path(history).name}: "
                                "the push runs its scoped checks", False)
         runs = api.get(f"actions/workflows/{urllib.parse.quote(Path(workflow).name)}/runs",
                        head_sha=head, per_page=100)["workflow_runs"]

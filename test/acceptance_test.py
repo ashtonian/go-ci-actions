@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -92,7 +93,11 @@ def job(name, conclusion):
 
 
 class FakeAPI:
-    """GitHub's answers: validation and trunk runs, commits, and each run's jobs."""
+    """GitHub's answers: validation and trunk runs, commits, and each run's jobs.
+
+    trunk answers every green-run lookup, or is a dict of the answers by the
+    lookup's workflow path.
+    """
 
     def __init__(self, runs, trunk, commits, jobs):
         self.runs = runs
@@ -113,7 +118,9 @@ class FakeAPI:
             page, size = query.get("page", 1), query.get("per_page", 100)
             return {"total_count": len(jobs), "jobs": jobs[(page - 1) * size:page * size]}
         # The green-run lookups ask for successful runs; the validation lookup does not.
-        return {"workflow_runs": self.trunk if query.get("status") == "success" else self.runs}
+        if query.get("status") == "success":
+            return {"workflow_runs": self.trunk.get(path, []) if isinstance(self.trunk, dict) else self.trunk}
+        return {"workflow_runs": self.runs}
 
 
 class Harness(unittest.TestCase):
@@ -131,8 +138,10 @@ class Harness(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(self.repo)
         self.addCleanup(os.chdir, cwd)
+        # Every input the action passes, an unset one as empty, so every test
+        # below runs with history-workflow unset unless it sets it.
         self.inputs = {"INPUT_VARIABLES": json.dumps({"MACOS_CI": "off"}), "INPUT_WORKFLOW": "", "INPUT_NAME": "",
-                       "INPUT_MAX_AGE_HOURS": "",
+                       "INPUT_MAX_AGE_HOURS": "", "INPUT_HISTORY_WORKFLOW": "",
                        "INPUT_RESULTS": json.dumps({"lint": {"result": "success"}, "test": {"result": "success"}})}
         # A scoped caller: the push requires lint and test, measured from the
         # merge's parent (the last green run), and both check everything.
@@ -453,6 +462,61 @@ class AcceptanceTests(Harness):
         self.assertFalse(reused, reason)
         self.assertEqual(self.verdict.remaining, ["lint", "test"])
 
+    def test_history_workflow_holds_the_green_runs_of_a_workflow_that_runs_only_on_pull_requests(self):
+        # ci.yml runs on pull requests alone, so it has no trunk runs; trunk.yml
+        # runs on every push to main and calls it, and its runs are main's
+        # green history.
+        trunk_ref = f"{REPOSITORY}/.github/workflows/trunk.yml@refs/heads/main"
+        for name in ("trunk.yml", ".github/workflows/trunk.yml"):
+            with self.subTest(name), patch.dict(os.environ, {"INPUT_WORKFLOW": "ci.yml", "INPUT_HISTORY_WORKFLOW": name}):
+                receipt = self.receipt()
+                (reused, reason), api = self.verify(env=self.push_env(GITHUB_WORKFLOW_REF=trunk_ref), receipt=receipt,
+                                                    trunk={"actions/workflows/trunk.yml/runs": [self.trunk_run()]})
+                self.assertTrue(reused, reason)
+                self.assertIs(self.verdict.green_base, True)
+                self.assertEqual([call for call in api.calls if call[0].startswith("actions/workflows/")], [
+                    ("actions/workflows/trunk.yml/runs",
+                     {"head_sha": self.fixture.base, "branch": "main", "status": "success", "per_page": 100}),
+                    ("actions/workflows/ci.yml/runs", {"head_sha": self.fixture.head, "per_page": 100})])
+        # Green runs of the receipts' workflow do not stand in for it.
+        with patch.dict(os.environ, {"INPUT_WORKFLOW": "ci.yml", "INPUT_HISTORY_WORKFLOW": "trunk.yml"}):
+            receipt = self.receipt()
+            (reused, reason), api = self.verify(env=self.push_env(GITHUB_WORKFLOW_REF=trunk_ref), receipt=receipt,
+                                                trunk={"actions/workflows/ci.yml/runs": [self.trunk_run()]})
+        self.assertFalse(reused, reason)
+        self.assertIs(self.verdict.green_base, False)
+        self.assertIn(f"the scope's base {self.fixture.base} has no green run of trunk.yml", reason)
+        self.assertEqual(len(api.calls), 1, "no pull request lookup on a red base")
+
+    def test_without_history_workflow_the_receipts_workflow_holds_the_green_runs(self):
+        for value in ("", " "):
+            with self.subTest(value=value), patch.dict(os.environ, {"INPUT_HISTORY_WORKFLOW": value}):
+                (reused, reason), _ = self.verify(trunk={"actions/workflows/ci.yml/runs": [self.trunk_run()]})
+                self.assertTrue(reused, reason)
+                (reused, reason), _ = self.verify(trunk={"actions/workflows/trunk.yml/runs": [self.trunk_run()]})
+                self.assertFalse(reused, reason)
+                self.assertIn("has no green run of ci.yml", reason)
+        # A called workflow that names its own file: the green runs are its too.
+        with patch.dict(os.environ, {"INPUT_WORKFLOW": "ci.yml"}):
+            receipt = self.receipt()
+            env = self.push_env(GITHUB_WORKFLOW_REF=f"{REPOSITORY}/.github/workflows/trunk.yml@refs/heads/main")
+            (reused, reason), _ = self.verify(env=env, receipt=receipt,
+                                              trunk={"actions/workflows/trunk.yml/runs": [self.trunk_run()]})
+        self.assertFalse(reused, reason)
+        self.assertIn("has no green run of ci.yml", reason)
+        # No INPUT_HISTORY_WORKFLOW in the environment at all.
+        with patch.dict(os.environ):
+            del os.environ["INPUT_HISTORY_WORKFLOW"]
+            (reused, reason), api = self.verify()
+        self.assertTrue(reused, reason)
+        self.assertEqual(api.calls[0][0], "actions/workflows/ci.yml/runs")
+
+    def test_an_invalid_history_workflow_fails_the_step(self):
+        for name in ("../trunk.yml", "trunk.txt", ".github/workflows/sub/trunk.yml", ".github/trunk.yml"):
+            with self.subTest(name), patch.dict(os.environ, {"INPUT_HISTORY_WORKFLOW": name}), \
+                    self.assertRaisesRegex(ValueError, "^history-workflow must be a file under .github/workflows: "):
+                self.verify()
+
     def test_without_selections_the_parent_must_be_green(self):
         # A caller that passes no selections cannot show that the pull request
         # checked what a push measured from an older base needs, so base is
@@ -637,6 +701,21 @@ class NamedJobTests(Harness):
         self.assertFalse(reused, reason)
         self.assertEqual(self.verdict.remaining, ["lint", "test"])
         self.assertIn("job names the run cannot tell apart", reason)
+
+
+class ActionTests(unittest.TestCase):
+    def test_the_step_receives_every_input(self):
+        text = (Path(__file__).parents[1] / "acceptance" / "action.yml").read_text()
+        inputs = re.findall(r"^  ([a-z-]+):\n    description:", text.split("\ninputs:\n", 1)[1].split("\noutputs:\n", 1)[0], re.M)
+        self.assertIn("history-workflow", inputs)
+        # path is the step's directory and token its GITHUB_TOKEN; every other
+        # input reaches lib/acceptance.py as the INPUT_ variable it reads.
+        self.assertIn("      working-directory: ${{ inputs.path }}\n", text)
+        self.assertIn("        GITHUB_TOKEN: ${{ inputs.token }}\n", text)
+        for name in inputs:
+            if name not in ("path", "token"):
+                with self.subTest(name):
+                    self.assertIn(f"        INPUT_{name.replace('-', '_').upper()}: ${{{{ inputs.{name} }}}}\n", text)
 
 
 class WorkflowOutlineTests(unittest.TestCase):

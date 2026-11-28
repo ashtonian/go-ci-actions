@@ -3,6 +3,17 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.14.0
+
+- **acceptance:** verify takes `history-workflow`, the workflow file whose
+  successful push or schedule runs on the default branch show `base` green
+  (`green_base`). It defaults to `workflow`, the file whose pull request runs
+  hold the receipts, so a caller that leaves it unset reads the same runs as
+  before. A validation workflow that runs only on pull requests has no trunk
+  runs of its own, so verify could never reuse its validation; naming the
+  workflow that runs it on every push makes that workflow's runs the history.
+  An invalid value fails the step, as an invalid `base` or `required` does.
+
 ## v1.13.1
 
 - **artifact-consumer:** skips a pull request from a fork. The job runs on
