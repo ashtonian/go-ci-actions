@@ -69,9 +69,21 @@ def retry_delay(headers, default):
     return max(default, min(int(value), MAX_RETRY_AFTER))
 
 
+def mask_host(endpoint):
+    """Mask the endpoint's host name as well as the secret's full value.
+
+    A masked secret hides only its exact value. Error messages name the host
+    on its own, which would otherwise print in clear in a public log.
+    """
+    host = urllib.parse.urlsplit(endpoint).hostname
+    if host:
+        print("::add-mask::" + host, file=sys.stderr)
+
+
 class Store:
     def __init__(self, endpoint=None, bucket=None):
         self.endpoint = (endpoint or os.environ.get("CI_ARTIFACT_ENDPOINT", "")).rstrip("/")
+        mask_host(self.endpoint)
         url = urllib.parse.urlsplit(self.endpoint)
         internal = (url.hostname or "").endswith(".svc.cluster.local")
         if (url.scheme != "https" and not (url.scheme == "http" and internal)) or not url.hostname:
@@ -377,6 +389,7 @@ def setup():
     bucket = input_value("bucket", "ci-artifacts")
     if not endpoint:
         raise ValueError("set the CI_ARTIFACT_ENDPOINT repository secret or runner environment")
+    mask_host(endpoint)
     for key, value in (("CI_ARTIFACT_ENDPOINT", endpoint), ("CI_ARTIFACT_BUCKET", bucket), ("CI_ARTIFACT_TOOL", str(Path(__file__).resolve()))):
         if "\n" in value or "\r" in value:
             raise ValueError("artifact configuration contains a newline")
