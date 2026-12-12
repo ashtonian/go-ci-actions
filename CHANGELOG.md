@@ -3,6 +3,12 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.14.1
+
+- **artifacts:** mask the endpoint's host name as well as the secret's value.
+  GitHub masks only a secret's exact value, and a failed request names the
+  host on its own, which a public repository's log would show in clear.
+
 ## v1.14.0
 
 - **acceptance:** verify takes `history-workflow`, the workflow file whose

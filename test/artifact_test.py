@@ -118,6 +118,13 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             artifact.Store("http://artifacts.example.test")
 
+    def test_endpoint_host_is_masked(self):
+        stderr = io.StringIO()
+        run = {"GITHUB_REPOSITORY_ID": "2", "GITHUB_RUN_ID": "3", "GITHUB_RUN_ATTEMPT": "1"}
+        with patch.dict(os.environ, run), patch("sys.stderr", stderr):
+            artifact.Store("https://artifacts.example.test")
+        self.assertIn("::add-mask::artifacts.example.test\n", stderr.getvalue())
+
     def test_transient_failures_are_retried_within_the_budget(self):
         claims = {"repository_id": "1", "run_id": "2", "run_attempt": "3", "aud": artifact.AUDIENCE,
                   "exp": time.time() + 600}
