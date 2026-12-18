@@ -269,14 +269,22 @@ gathered for that path and:
   message ([Commit messages](#commit-messages)), give new merges their header on
   their first line;
 - keeps a commit newer than the history it read, which it cannot place;
-- drops the commits from before a release path joined the config. A module split
+- drops the commits from before a release path split off another. A module split
   out of another, as `core/client` out of `core`, lists the merge that split it
-  and what came after; the changes before it shipped in the releases of the path
-  that held its files then. The runner reads where each path joined from the
+  and what came after; the changes before it were for the path that held its
+  files then to release. The runner reads where each path split off from the
   config's history on the target branch's first-parent chain (`config-file`):
-  the first commit whose config names it. Paths with the same commits keep what
-  the earliest of their starts keeps, and a path whose start the history does
-  not show keeps everything.
+  the last commit that took the path's files from another, by naming the path or
+  by excluding it (`exclude-paths`). Another held them while it was the root
+  path or a directory above, did not exclude them, and the config did not name
+  the path itself. A path no other held has no such commit and keeps
+  everything: each path of the config's first version, whose earlier changes no
+  release has listed, and a module added later beside the others. Its first
+  release goes back as far as release-please reads, so a repository that adopts
+  the config after its modules have released sets where that ends
+  ([release-please configuration](#release-please-configuration)). Paths with
+  the same commits keep what the earliest of their starts keeps, and all of them
+  when one has no start.
 
 `processCommits` is not told which path it is handling. release-please calls the
 plugin's `preconfigure` hook first, with each path's commits, and then hands
@@ -990,10 +998,14 @@ and version from `paths-released` and the manifest, or from the GitHub release.
 
 release-please's own settings stay in `release-please-config.json` (or
 `config-file`): release type, components, `exclude-paths`, `changelog-sections`,
-`extra-files`, `initial-version` for a path's first release, and
-`last-release-sha` for where release-please starts reading history. The action
-needs more of it than release-please does, and `check-config` checks each of the
-following, naming each finding in an error annotation titled
+`extra-files`, `initial-version` for a path's first release, and where
+release-please stops reading history. A path with a release of its own stops
+there. For one without, set `bootstrap-sha`, the last commit already released,
+which release-please reads only while a path has no release, or
+`last-release-sha`, which bounds every release; without either, the first
+release lists what the last 500 commits (`commit-search-depth`) changed. The
+action needs more of it than release-please does, and `check-config` checks each
+of the following, naming each finding in an error annotation titled
 `release-please config`:
 
 - **`plugins` names `first-parent` and `go-work-sum`.** The runner adds a
@@ -1756,8 +1768,9 @@ check on the current branch, with a pull request's description.
   commit a first-parent merge brought in to that merge, each such merge's whole
   message, each such non-merge commit's message and changed files (a rename's
   old and new paths both), and the commits a revert on the same merge's branch
-  undid, with the reverts; it reads where each release path starts from
-  `configFile`'s history. `typeRanker(sections)` ranks commit types by
+  undid, with the reverts; from `configFile`'s history it also returns
+  `positionOf`, each first-parent commit's place, and `startOf`, the commit at
+  which each release path split off another. `typeRanker(sections)` ranks commit types by
   `changelog-sections`.
   `firstParentCommits(commits, history, {headerOf, rank, complete, branches, warn})`
   filters one path's release-please `ConventionalCommit`s as [First-parent
@@ -2841,8 +2854,10 @@ titled `Release notes`, naming a commit (short sha and subject) or
   branch doesn't back it; the warning naming a merge with a branch commit
   release-please cannot read, and none under the merge's own override;
   `readHistory` on scratch repositories (a sync merge, a branch cut from
-  another, a wrapped subject, branch commits' files); `fetchBranchHead` against
-  a bare remote.
+  another, a wrapped subject, branch commits' files, and where each release path
+  split off another: at a merge, from the root path, where the other excluded
+  it, and after it came back, with no start for a path no other held);
+  `fetchBranchHead` against a bare remote.
 - `plugin.test.mjs`: the runner's plugin order and the plugins it adds; the
   config's `first-parent` built through release-please's factory;
   release-please's own parse of a merge with trailers, a respaced subject, a
@@ -2862,7 +2877,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   before, with a module joining the group, and with the whole group released for
   the first time (no release to read, so a module's latest is its manifest
   version); an open release PR whose notes are unchanged rebuilt on the branch
-  (`always-update`); a root module in a linked group (`root-group-fixture.mjs`)
+  (`always-update`); a first release listing the changes a repository's history
+  holds from before its config; a root module in a linked group (`root-group-fixture.mjs`)
   released at the group's version with its section headed by the version
   alone, its notes comparing `v<version>` tags and its merge tagged
   `v<version>`, for a fix in the root with a feature below it and for a feature
