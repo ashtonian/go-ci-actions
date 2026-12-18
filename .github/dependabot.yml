@@ -1,7 +1,34 @@
 version: 2
 updates:
+  # The workflows (/) and every directory with an action.yml, whose own steps
+  # pin actions too. test/dependabot.test.cjs fails when one is missing. A glob
+  # (/*) would list / a second time.
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - /
+      - /_identity
+      - /_lifecycle
+      - /_test-inputs
+      - /acceptance
+      - /already-passed
+      - /artifact-setup
+      - /build-record
+      - /buildx-cache
+      - /buildx-native
+      - /download-artifact
+      - /npm-registry
+      - /private-references
+      - /release-please
+      - /runner-labels
+      - /scope
+      - /upload-artifact
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+  # The release-please action's own dependencies, installed from its lockfile.
+  - package-ecosystem: npm
+    directory: /release-please
     schedule:
       interval: monthly
     cooldown:

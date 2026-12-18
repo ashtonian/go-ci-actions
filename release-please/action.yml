@@ -1,0 +1,127 @@
+name: release-please
+description: >-
+  Run release-please with first-parent release notes, linked Go module versions
+  and go.work.sum in the release PR, and the checks around a release: the pull
+  request's commits, the configuration, a release commit's go.work.sum, and the
+  npm publication of a release tagged at a push's commit. Linux and macOS
+  runners.
+inputs:
+  command:
+    description: "release, in a push's run: creates the releases a merged release PR describes. release-pr: opens or updates the release PR, then checks it is release-please's build. check-commits, in a pull request: fails naming each commit whose type, breaking-change notes or issue references the release notes would lose. check-config: checks the configuration and the files a release moves. check-release-sums, in a push's run: checks each release commit's go.work.sum. select-publication and check-published: the npm release a push's run publishes, and its last word on it."
+    required: true
+  path:
+    description: "The checkout's directory under the workspace, as actions/checkout's path. release, release-pr, check-commits and check-config refuse one that keeps its credentials (check it out with persist-credentials: false). release-pr and check-commits need its whole history (fetch-depth: 0); check-release-sums and select-publication fetch it into a shallow one."
+    default: "."
+  config-file:
+    description: "release-please's configuration, relative to the checkout."
+    default: "release-please-config.json"
+  manifest-file:
+    description: "release-please's manifest of released versions, relative to the checkout."
+    default: ".release-please-manifest.json"
+  token:
+    description: "release and release-pr: the token release-please creates releases, labels and the release PR with (contents and pull-requests write). A release PR opened with the run's GITHUB_TOKEN starts no workflow. select-publication: a token that reads Actions runs (actions: read)."
+    default: ${{ github.token }}
+  check-token:
+    description: "release-pr: the token the release PR check reads the release branch's commits with (contents: read)."
+    default: ${{ github.token }}
+  release-please-author:
+    description: "release-pr: the account that authors release-please's commits, the account of token; empty is github-actions[bot]. Pass vars.RELEASE_PLEASE_AUTHOR."
+    default: ""
+  merged-wait:
+    description: "release: seconds to wait for GitHub to show the release PR the push merged as merged, before tagging it."
+    default: "120"
+  base:
+    description: "check-commits: the revision the pull request merges into; empty is origin/<the pull request's base branch>."
+    default: ""
+  head:
+    description: "check-commits: the pull request's head commit; empty is the event's."
+    default: ""
+  body:
+    description: "check-commits: the pull request's description, for its BEGIN_COMMIT_OVERRIDE block; empty is the event's."
+    default: ""
+  pushed:
+    description: "check-release-sums and select-publication: the push's <before>..<after>; empty is the push event's."
+    default: ""
+  release-shas:
+    description: "check-release-sums and select-publication: the release job's release-shas output, the commits it tagged."
+    default: ""
+  release-path:
+    description: "select-publication and check-published: the release path whose releases publish to npm, as release-please-config.json's packages name it."
+    default: ""
+  package:
+    description: "check-published: the npm package the release publishes."
+    default: ""
+  commit:
+    description: "check-published: the push's commit; empty is the run's."
+    default: ""
+  publish-result:
+    description: "check-published: the publish job's result, needs.publish.result."
+    default: ""
+  workflow:
+    description: "select-publication and check-published: the workflow file whose push runs publish the releases and whose dispatch publishes one from its tag; empty is the running workflow."
+    default: ""
+  registry:
+    description: "check-published: the npm registry the release publishes to; empty is https://registry.npmjs.org/."
+    default: ""
+  node-version:
+    description: "Node.js the tools run on, as actions/setup-node's node-version (22 or later); empty uses the node on PATH."
+    default: "lts/*"
+  npm-registry:
+    description: "auto installs release-please through the runner's npm registry cache when it answers /-/ping; off from the registry the job configures."
+    default: "auto"
+outputs:
+  releases-created:
+    description: "release: true when it created a release."
+    value: ${{ steps.run.outputs.releases-created }}
+  paths-released:
+    description: "release: JSON array of the release paths it released."
+    value: ${{ steps.run.outputs.paths-released }}
+  release-shas:
+    description: "release: JSON array of the commits it tagged, for check-release-sums and select-publication."
+    value: ${{ steps.run.outputs.release-shas }}
+  prs-created:
+    description: "release-pr: true when it opened or updated the release PR."
+    value: ${{ steps.run.outputs.prs-created }}
+  pr:
+    description: "release-pr: the release PR, as JSON."
+    value: ${{ steps.run.outputs.pr }}
+  prs:
+    description: "release-pr: JSON array of the release PRs."
+    value: ${{ steps.run.outputs.prs }}
+  tag:
+    description: "select-publication: the release tagged at the push's head that this run publishes, or empty."
+    value: ${{ steps.run.outputs.tag }}
+  refusals:
+    description: "select-publication: one line per release no run publishes, each naming the dispatch that publishes it; empty when none."
+    value: ${{ steps.run.outputs.refusals }}
+runs:
+  using: composite
+  steps:
+    - if: inputs.node-version != ''
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}
+    - id: run
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_CONFIG_FILE: ${{ inputs.config-file }}
+        INPUT_MANIFEST_FILE: ${{ inputs.manifest-file }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_CHECK_TOKEN: ${{ inputs.check-token }}
+        INPUT_RELEASE_PLEASE_AUTHOR: ${{ inputs.release-please-author }}
+        INPUT_MERGED_WAIT: ${{ inputs.merged-wait }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_BODY: ${{ inputs.body }}
+        INPUT_PUSHED: ${{ inputs.pushed }}
+        INPUT_RELEASE_SHAS: ${{ inputs.release-shas }}
+        INPUT_RELEASE_PATH: ${{ inputs.release-path }}
+        INPUT_PACKAGE: ${{ inputs.package }}
+        INPUT_COMMIT: ${{ inputs.commit }}
+        INPUT_PUBLISH_RESULT: ${{ inputs.publish-result }}
+        INPUT_WORKFLOW: ${{ inputs.workflow }}
+        INPUT_REGISTRY: ${{ inputs.registry }}
+        INPUT_NPM_REGISTRY: ${{ inputs.npm-registry }}
+      run: node "$GITHUB_ACTION_PATH/action.mjs"

@@ -1,0 +1,194 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "go",
+  "include-component-in-tag": true,
+  "include-v-in-tag": true,
+  "tag-separator": "/",
+  "bump-minor-pre-major": true,
+  "separate-pull-requests": false,
+  "always-update": true,
+  "plugins": [
+    "first-parent",
+    {
+      "type": "linked-versions",
+      "groupName": "quarry",
+      "components": [
+        "quarry",
+        "quarry/internal/pgxconn",
+        "quarry/quarrypgx",
+        "quarry/quarrycrdb",
+        "quarry/quarrysql",
+        "quarry/client",
+        "quarry/client/quarryclient"
+      ],
+      "merge": false
+    },
+    "go-work-sum"
+  ],
+  "last-release-sha": "b98d84c5ce000b457cdec5086dd7897368a96c42",
+  "packages": {
+    "quarry": {
+      "component": "quarry",
+      "initial-version": "0.1.0",
+      "exclude-paths": [
+        "quarry/examples/server",
+        "quarry/examples/sqlc",
+        "quarry/client",
+        "quarry/internal/pgxconn",
+        "quarry/quarrypgx",
+        "quarry/quarrycrdb",
+        "quarry/quarrysql"
+      ],
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "go.mod"
+        },
+        {
+          "type": "json",
+          "path": "sdk/ts/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "internal/backend/release.go"
+        },
+        {
+          "type": "generic",
+          "path": "examples/server/go.mod"
+        },
+        {
+          "type": "generic",
+          "path": "examples/sqlc/go.mod"
+        },
+        {
+          "type": "generic",
+          "path": "/go.work"
+        }
+      ]
+    },
+    "quarry/internal/pgxconn": {
+      "component": "quarry/internal/pgxconn",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "go.mod"
+        },
+        {
+          "type": "generic",
+          "path": "contract.go"
+        }
+      ]
+    },
+    "quarry/quarrypgx": {
+      "component": "quarry/quarrypgx",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "go.mod"
+        },
+        {
+          "type": "generic",
+          "path": "contract.go"
+        }
+      ]
+    },
+    "quarry/quarrycrdb": {
+      "component": "quarry/quarrycrdb",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "go.mod"
+        },
+        {
+          "type": "generic",
+          "path": "contract.go"
+        }
+      ]
+    },
+    "quarry/quarrysql": {
+      "component": "quarry/quarrysql",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "go.mod"
+        },
+        {
+          "type": "generic",
+          "path": "contract.go"
+        }
+      ]
+    },
+    "quarry/client": {
+      "component": "quarry/client",
+      "initial-version": "0.1.0",
+      "exclude-paths": [
+        "quarry/client/quarryclient"
+      ]
+    },
+    "quarry/client/quarryclient": {
+      "component": "quarry/client/quarryclient",
+      "initial-version": "0.1.0",
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "go.mod"
+        }
+      ]
+    },
+    "config": {
+      "component": "config",
+      "exclude-paths": [
+        "config/kongprovider",
+        "config/examples/cookbook"
+      ]
+    },
+    "config/kongprovider": {
+      "component": "config/kongprovider"
+    },
+    "httpx": {
+      "component": "httpx",
+      "initial-version": "0.1.0",
+      "exclude-paths": [
+        "httpx/oauth2",
+        "httpx/codec/msgpack",
+        "httpx/codec/proto",
+        "httpx/compress/brotli",
+        "httpx/examples/gin",
+        "httpx/internal/bench"
+      ]
+    },
+    "httpx/oauth2": {
+      "component": "httpx/oauth2",
+      "initial-version": "0.1.0"
+    },
+    "httpx/codec/msgpack": {
+      "component": "httpx/codec/msgpack",
+      "initial-version": "0.1.0"
+    },
+    "httpx/codec/proto": {
+      "component": "httpx/codec/proto",
+      "initial-version": "0.1.0"
+    },
+    "httpx/compress/brotli": {
+      "component": "httpx/compress/brotli",
+      "initial-version": "0.1.0"
+    },
+    "gowalker": {
+      "component": "gowalker",
+      "initial-version": "0.1.0"
+    },
+    "process": {
+      "component": "process",
+      "initial-version": "0.1.0"
+    },
+    "state": {
+      "component": "state",
+      "initial-version": "0.1.0"
+    },
+    "onepassword": {
+      "component": "onepassword",
+      "initial-version": "0.1.0"
+    }
+  }
+}

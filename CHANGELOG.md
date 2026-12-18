@@ -3,6 +3,30 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.15.0
+
+- **release-please:** a new action that runs release-please with first-parent
+  release notes, linked Go module versions and go.work.sum in the release PR,
+  and the checks around a release (`command`: `release`, `release-pr`,
+  `check-commits`, `check-config`, `check-release-sums`,
+  `select-publication`, `check-published`). It installs release-please 17.12.0
+  from its own lockfile with `npm ci --ignore-scripts`, and passes each tool
+  the token its command needs and only the variables of the job's environment
+  it names exactly, no `GITHUB_*`, `RUNNER_*` or `GIT_*` wildcard among them,
+  so no other secret in the job reaches release-please's dependencies. The
+  commands that install it refuse a checkout that keeps the credentials
+  `actions/checkout` persists; set `persist-credentials: false`. It runs on
+  Linux and macOS runners and refuses Windows. A root
+  module tagged `v<version>` releases in a linked group by the `component` its
+  config sets, which release-please's own `linked-versions` plugin cannot do
+  ([googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),
+  unmerged). `check-config` checks a repository's
+  release-please configuration and the files a release moves before a release
+  depends on them. See [docs/release-please.md](docs/release-please.md).
+- **private-references:** a new action that fails when a tracked file names
+  private code, by patterns kept in a secret, reporting `path:line` or a
+  path's position and never the pattern or the text it matched.
+
 ## v1.14.1
 
 - **artifacts:** mask the endpoint's host name as well as the secret's value.
