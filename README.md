@@ -968,7 +968,9 @@ workspaces without Git and work trees outside the workspace are left alone.
 The test-results contract runs `go test` on a fixture that reads `testdata`:
 the result recorded in one checkout replays as `(cached)` in a fresh checkout
 of the same content, misses with checkout times, and re-executes and fails
-after a same-size fixture edit. No npm dependencies. `test/acceptance_test.py`
+after a same-size fixture edit. The root package has no npm dependencies;
+`release-please/` installs release-please from its own lockfile.
+`test/acceptance_test.py`
 (`python3 -m unittest discover -s test -p acceptance_test.py`) checks that a
 receipt is recorded only for a same-repository pull request merge commit with
 no failed or cancelled job and names nothing but that commit, and that verify
@@ -987,7 +989,9 @@ runs it too. `test/private_references_test.py` covers case-insensitive
 extended patterns over tracked text, a path reported by its position and
 never its name, binary and untracked files skipped, and every way to run
 without patterns failing closed; the smoke job runs it and the packaged action
-over this repository. The history tests cover already-passed's decision over earlier runs and the
+over this repository. The release-please job installs `release-please/` from
+its lockfile and runs its tests (`npm test` there), then the packaged action's
+`check-config` over a recorded Go workspace. The history tests cover already-passed's decision over earlier runs and the
 packaged action against a stub API. The buildx-cache tests cover the tag per
 ref and platform, the GitHub-cache fallback, input validation, and the
 packaged action refusing a multi-platform cache on a two-node builder. The scope tests cover globs, Go package
@@ -1002,8 +1006,8 @@ PATH, so the smoke job runs them after setup; outside Actions they skip without
 Go.
 
 The Action contract dogfoods both: its scope job selects smoke (code and
-tests), verify (the cache contract jobs it aggregates) and npm-registry from
-the changed paths, a change to ci.yml runs everything, and documentation-only
+tests), verify (the cache contract jobs it aggregates), npm-registry and
+release-please from the changed paths, a change to ci.yml runs everything, and documentation-only
 changes run nothing. Pull requests record a receipt; the merge push reuses it.
 workflow_dispatch runs everything.
 
@@ -1053,6 +1057,38 @@ from the repository's directory:
 `python3 <go-ci-actions checkout>/lib/private_references.py patterns-file`.
 Replace the secret to change the patterns
 (`gh secret set PRIVATE_REFERENCE_PATTERNS -R owner/name < patterns-file`).
+
+## Release Please
+
+`ashtonian/go-ci-actions/release-please@FULL_COMMIT_SHA` runs release-please
+for a Go monorepo with release notes read from the first-parent history, linked
+module versions whose pins in go.mod, go.work and Go constants move together,
+and the go.work.sum lines a release needs written into the release PR. The
+same action runs the checks around a release: the pull request's commit
+messages, the configuration, each release commit's go.work.sum, and which
+release a push's run publishes to npm. `command` selects one of `release`,
+`release-pr`, `check-commits`, `check-config`, `check-release-sums`,
+`select-publication` and `check-published`.
+
+```yaml
+      - uses: actions/checkout@<sha>
+        with: {persist-credentials: false}
+      - id: release
+        uses: ashtonian/go-ci-actions/release-please@FULL_COMMIT_SHA
+        with:
+          command: release
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+```
+
+The action installs release-please from `release-please/package-lock.json`
+with `npm ci --ignore-scripts`, never from the consumer's lockfile, and gives
+each tool the token its command needs and an allowlist of the job's
+environment, so no other secret reaches release-please's dependencies. Outputs: `releases-created`,
+`paths-released`, `release-shas`, `prs-created`, `pr`, `prs`, `tag` and
+`refusals`. [docs/release-please.md](docs/release-please.md) describes the
+commands, the release and release PR workflows a repository runs them from,
+the configuration they need, the local release PR check and merge, and the
+operations entries for each failure.
 
 ## Workflow artifacts
 

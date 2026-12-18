@@ -6,3 +6,10 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
+  # The release-please action's own dependencies, installed from its lockfile.
+  - package-ecosystem: npm
+    directory: /release-please
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7

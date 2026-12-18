@@ -5,6 +5,16 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
 
 ## v1.15.0
 
+- **release-please:** a new action that runs release-please with first-parent
+  release notes, linked Go module versions and go.work.sum in the release PR,
+  and the checks around a release (`command`: `release`, `release-pr`,
+  `check-commits`, `check-config`, `check-release-sums`,
+  `select-publication`, `check-published`). It installs release-please 17.12.0
+  from its own lockfile with `npm ci --ignore-scripts`, and passes each tool
+  the token its command needs and an allowlist of the job's environment, so
+  no other secret in the job reaches release-please's dependencies. `check-config` checks a repository's
+  release-please configuration and the files a release moves before a release
+  depends on them. See [docs/release-please.md](docs/release-please.md).
 - **private-references:** a new action that fails when a tracked file names
   private code, by patterns kept in a secret, reporting `path:line` or a
   path's position and never the pattern or the text it matched.

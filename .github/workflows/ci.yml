@@ -49,6 +49,7 @@ jobs:
               "smoke": ["**/*.cjs", "**/*.py", "**/action.yml", "package.json", "test/**", "fixtures/**"],
               "verify": ["action.yml", "_identity/**", "_lifecycle/**", "lib/cache.cjs", "lib/manifests.cjs", "lib/policy.cjs", "fixtures/**"],
               "npm-registry": ["npm-registry/**", "lib/policy.cjs"],
+              "release-please": ["release-please/**", "lib/policy.cjs"],
               "test-results": ["action.yml", "_test-inputs/**", "lib/mtimes.cjs", "lib/policy.cjs", "fixtures/**"]
             }
           shared: |
@@ -678,11 +679,46 @@ jobs:
           test "$REMOTE_BUILD_HIT" != true
           test "$PROXY_BUILD_HIT" = true
           test "$PROXY_MODULES_HIT" != true
+  # The release-please action's tools and step (release-please/), then the
+  # packaged action's configuration check over a Go workspace that releases
+  # a linked group, installed from the action's own lockfile.
+  release-please:
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"release-please"')
+    runs-on: arc-go-ci-actions
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - uses: ./npm-registry
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: release-please
+      - run: npm test
+        working-directory: release-please
+      - name: Lay out the workspace fixture as a repository
+        run: |
+          src=release-please/testdata/workspace-ccead9df
+          dest=.release-please-smoke
+          (cd "$src" && find . -type f -name '*.txt') | while IFS= read -r file; do
+            target="$dest/${file%.txt}"
+            mkdir -p "$(dirname "$target")"
+            cp "$src/$file" "$target"
+          done
+          git -C "$dest" init -q
+          git -C "$dest" add -A
+      - uses: ./release-please
+        with:
+          command: check-config
+          path: .release-please-smoke
   # A pull request (or a run dispatched on its branch) whose selected jobs
   # passed records a receipt for the tree it tested; the push of that tree
   # then skips them (scope job).
   accepted:
-    needs: [scope, smoke, verify, npm-registry, test-results]
+    needs: [scope, smoke, verify, npm-registry, test-results, release-please]
     if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.scope.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: arc-go-ci-actions
     timeout-minutes: 5
