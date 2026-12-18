@@ -31,29 +31,36 @@ export const COMMANDS = {
   'check-published': { install: false, reads: ['release-path', 'package', 'commit', 'publish-result', 'workflow', 'registry'], outputs: {} },
 };
 
-// The environment the step's processes see: what node, npm and git need to
-// run and to reach the network through the runner's proxy and certificates,
-// and the run's description (GITHUB_*, RUNNER_*) but for its token and the
-// files that change later steps. Everything else in the job's environment,
-// its secrets, the action's inputs and the run's OIDC and Actions service
-// credentials included, stays with the step; each command is given the one
-// token it needs. Names match case-insensitively, as Windows has them.
+// The environment the step's processes see, by exact name: what node, npm
+// and git need to run (PATH; HOME, USER and LOGNAME for their configuration
+// and caches, XDG_CONFIG_HOME and XDG_CACHE_HOME where those live elsewhere;
+// the locale and TZ, which dates a release's notes; the temporary directory),
+// whether to color their output, the runner's proxy and the certificates it
+// is reached through (git's own GIT_SSL_CAINFO and GIT_SSL_CAPATH among
+// them), and of the run's description only what the tools read: GITHUB_ACTIONS
+// (annotations), GITHUB_REPOSITORY, GITHUB_API_URL, GITHUB_GRAPHQL_URL and
+// GITHUB_SHA. Everything else in the job's environment stays with the step:
+// its secrets, the action's inputs, the run's token and the files that change
+// later steps, the run's OIDC and Actions service credentials, and whatever
+// else a job sets under GITHUB_, RUNNER_ or GIT_ (a GITHUB_PAT, RUNNER_TOKEN,
+// GIT_CONFIG_PARAMETERS); each command is given the one token it needs and an
+// output file of its own. The step reads the rest of the run's description
+// itself. Names match case-insensitively: proxies are often set lowercase.
 const PASSED = new RegExp('^(' + [
-  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'LANG', 'LANGUAGE', 'LC_\\w+', 'TZ', 'TMPDIR', 'TEMP', 'TMP', 'XDG_\\w+',
-  'CI', 'NO_COLOR', 'FORCE_COLOR',
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'LANG', 'LANGUAGE', 'LC_\\w+', 'TZ', 'TMPDIR', 'TEMP', 'TMP',
+  'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR',
   'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'HOMEDRIVE', 'HOMEPATH',
-  '(HTTPS?|NO|ALL)_PROXY', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_(FILE|DIR)',
-  'GIT_\\w+', 'GITHUB_\\w+', 'RUNNER_\\w+',
+  '(HTTPS?|NO|ALL)_PROXY', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_(FILE|DIR)', 'GIT_SSL_CA(INFO|PATH)',
+  'GITHUB_(ACTIONS|REPOSITORY|API_URL|GRAPHQL_URL|SHA)',
 ].join('|') + ')$', 'i');
-const WITHHELD = /^GITHUB_(TOKEN|ENV|PATH|STATE|OUTPUT|STEP_SUMMARY)$/i;
 
 // npm's own configuration, which only the install reads.
 const NPM_CONFIG = /^NPM_CONFIG_\w+$/i;
 
 // childEnv returns the environment of a process the step starts: env's
-// variables that PASSED names and WITHHELD does not, and extra.
+// variables that PASSED names, and extra.
 export function childEnv(env, extra = {}) {
-  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => PASSED.test(name) && !WITHHELD.test(name)));
+  const kept = Object.fromEntries(Object.entries(env).filter(([name]) => PASSED.test(name)));
   return { ...kept, ...extra };
 }
 

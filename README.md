@@ -1083,8 +1083,10 @@ release a push's run publishes to npm. `command` selects one of `release`,
 
 The action installs release-please from `release-please/package-lock.json`
 with `npm ci --ignore-scripts`, never from the consumer's lockfile, and gives
-each tool the token its command needs and an allowlist of the job's
-environment, so no other secret reaches release-please's dependencies. Outputs: `releases-created`,
+each tool the token its command needs and only the variables of the job's
+environment it names exactly (what node, npm and git need, the runner's proxy
+and certificates, and the five `GITHUB_*` values the tools read), so no other
+secret reaches release-please's dependencies. Outputs: `releases-created`,
 `paths-released`, `release-shas`, `prs-created`, `pr`, `prs`, `tag` and
 `refusals`. [docs/release-please.md](docs/release-please.md) describes the
 commands, the release and release PR workflows a repository runs them from,

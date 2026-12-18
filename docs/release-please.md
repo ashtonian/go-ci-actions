@@ -103,30 +103,43 @@ Each tool gets the token its command needs, as `GITHUB_TOKEN`: `token` for
 `release`, `release-pr`'s release-please run and `select-publication`,
 `check-token` for `release-pr`'s build check, and none for the others. Every
 process the step starts, `npm ci` included, gets only these of the job's
-environment, matched case-insensitively:
+environment, each by its exact name (matched case-insensitively, since proxies
+are often set lowercase):
 
-- what Node.js, npm and git need to run: `PATH`, `HOME`, `USER`, `LOGNAME`,
-  `SHELL`, `TERM`, `LANG`, `LANGUAGE`, `LC_*`, `TZ`, `TMPDIR`, `TEMP`, `TMP`,
-  `XDG_*`, `CI`, `NO_COLOR`, `FORCE_COLOR`, and on Windows `SYSTEMROOT`,
-  `WINDIR`, `COMSPEC`, `PATHEXT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`,
-  `PROGRAMDATA`, `HOMEDRIVE` and `HOMEPATH`;
+- what Node.js, npm and git need to run: `PATH`; `HOME`, `USER` and `LOGNAME`,
+  where their configuration and caches live, and `XDG_CONFIG_HOME` and
+  `XDG_CACHE_HOME` where those are elsewhere; `LANG`, `LANGUAGE`, `LC_*` and
+  `TZ` (release-please dates a release's notes in local time); `TMPDIR`,
+  `TEMP` and `TMP`, which Node.js takes its temporary directory from; and
+  `TERM`, `CI`, `NO_COLOR` and `FORCE_COLOR`, which decide whether output is
+  colored; and on Windows `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT`,
+  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`, `HOMEDRIVE` and
+  `HOMEPATH`;
 - the network settings of the runner: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`,
-  `ALL_PROXY`, `NODE_USE_ENV_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
-  `SSL_CERT_DIR`;
-- git's own configuration, `GIT_*`;
-- the run's description, `GITHUB_*` and `RUNNER_*`, without `GITHUB_TOKEN` and
-  the files that change later steps (`GITHUB_ENV`, `GITHUB_PATH`,
-  `GITHUB_STATE`, `GITHUB_STEP_SUMMARY`; each tool writes its outputs to a
-  `GITHUB_OUTPUT` of its own);
+  `ALL_PROXY`, `NODE_USE_ENV_PROXY`, and the certificates it is reached
+  through, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and git's
+  `GIT_SSL_CAINFO` and `GIT_SSL_CAPATH`;
+- of the run's description, what the tools read: `GITHUB_ACTIONS` (whether to
+  write annotations), `GITHUB_REPOSITORY`, `GITHUB_API_URL`,
+  `GITHUB_GRAPHQL_URL` and `GITHUB_SHA` (the pushed commit `release` waits for
+  GitHub to show a release PR merged as). The step reads `GITHUB_EVENT_NAME`,
+  `GITHUB_EVENT_PATH`, `GITHUB_BASE_REF`, `GITHUB_WORKFLOW_REF` and
+  `RUNNER_TEMP` itself and passes what it takes from them as arguments; each
+  tool writes its outputs to a `GITHUB_OUTPUT` of its own;
 - for `npm ci` alone, npm's configuration (`NPM_CONFIG_*`) and the registry
   cache's.
 
 Everything else stays with the step: the action's inputs (`INPUT_*`),
-`GH_TOKEN`, the run's OIDC and Actions service credentials
-(`ACTIONS_ID_TOKEN_REQUEST_*`, `ACTIONS_RUNTIME_*`, `ACTIONS_RESULTS_URL`,
-`ACTIONS_CACHE_*`), and any secret the job's `env` holds, such as
-`NODE_AUTH_TOKEN` or a storage endpoint, so release-please's dependency tree
-sees none of them. A tool that needs another variable gets it as an input.
+`GITHUB_TOKEN`, `GH_TOKEN`, the files that change later steps (`GITHUB_ENV`,
+`GITHUB_PATH`, `GITHUB_STATE`, `GITHUB_STEP_SUMMARY`), the run's OIDC and
+Actions service credentials (`ACTIONS_ID_TOKEN_REQUEST_*`, `ACTIONS_RUNTIME_*`,
+`ACTIONS_RESULTS_URL`, `ACTIONS_CACHE_*`), every other `GITHUB_*`, `RUNNER_*`
+and `GIT_*` variable, among them credentials a job sets under those names
+(`GITHUB_PAT`, `RUNNER_TOKEN`, `GIT_ASKPASS`, `GIT_SSH_COMMAND`,
+`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` and its keys and values), and any
+secret the job's `env` holds, such as `NODE_AUTH_TOKEN` or a storage endpoint,
+so release-please's dependency tree sees none of them. A tool that needs
+another variable gets it as an input.
 
 The tools write their step outputs to a file of their own under `RUNNER_TEMP`;
 the step writes the command's outputs as the action's, kebab-case, after the
@@ -1683,7 +1696,7 @@ check on the current branch, with a pull request's description.
   the inputs from `INPUT_*`; `plan(inputs, env, event)`,
   `{install, steps, outputs}`, each step `{script, args, env, body, when}`,
   throwing for inputs the command cannot run with; `childEnv(env, extra)`, the
-  allowlisted environment a tool sees, and `installEnv(env, registryEnv)`,
+  environment a tool sees, the variables `PASSED` names exactly, and `installEnv(env, registryEnv)`,
   `npm ci`'s, with npm's configuration; `parseOutputs(text)`, a `GITHUB_OUTPUT` file's `name=value` lines
   and `name<<delimiter` blocks; `main(env)`, which installs, runs the steps in
   order up to the first that fails, and writes the outputs.
@@ -2601,11 +2614,14 @@ titled `Release notes`, naming a commit (short sha and subject) or
 - **Tokens and secrets.** The action step gives each tool the token its command
   needs, as `GITHUB_TOKEN`: `token` to `release`, `release-pr`'s release-please
   run and `select-publication`, `check-token` to `release-pr`'s build check, and
-  none to the others. Every process it starts, `npm ci` included, gets an
-  allowlist of the job's environment ([The action step](#the-action-step)), so
-  the action's inputs, `GH_TOKEN`, the run's OIDC and Actions service
-  credentials and any secret in the job's `env` never reach release-please's
-  dependency tree or a tool, even in a job with `id-token: write`. `run.mjs` hands the token to release-please and to its own
+  none to the others. Every process it starts, `npm ci` included, gets only
+  the variables of the job's environment the action step names exactly ([The
+  action step](#the-action-step)), so the action's inputs, `GH_TOKEN`, the
+  run's OIDC and Actions service credentials, credentials set under `GITHUB_`,
+  `RUNNER_` or `GIT_` names (`GITHUB_PAT`, `RUNNER_TOKEN`,
+  `GIT_CONFIG_PARAMETERS`) and any secret in the job's `env` never reach
+  release-please's dependency tree or a tool, even in a job with
+  `id-token: write`. `run.mjs` hands the token to release-please and to its own
   wait's reads of the pulls API, and never logs it; `github-api.mjs` sends a
   token only to `GITHUB_API_URL` and never logs it.
 - **Inputs never reach a shell.** The step runs each tool with an argument
@@ -2728,8 +2744,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
 - `action.test.mjs`: `action.yml` passing every input the step reads and
   declaring every output a command gives; each command's tools, arguments and
   single token; inputs a command does not read refused, and those it needs
-  required; a tool's environment without the action's inputs or the run's
-  credentials; step outputs read back as the tools write them; the step running
+  required; a tool's environment holding only the names the step passes,
+  without the action's inputs, the run's credentials or credentials a job sets
+  under `GITHUB_`, `RUNNER_` and `GIT_` names; step outputs read back as the tools write them; the step running
   a command and writing its outputs as the action's.
 - `config-check.test.mjs`: a workspace that releases a linked group of Go
   modules holding every check, and each of its extra files pinning its package's

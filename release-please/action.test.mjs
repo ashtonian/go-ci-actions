@@ -99,18 +99,23 @@ test('a command refuses inputs it does not read, and runs without those it needs
   }
 });
 
-test("a tool sees the run's description and its network settings, and none of the job's secrets but the token its command gives it", () => {
+test("a tool sees what the tools read of the run's description and its network settings, and none of the job's secrets but the token its command gives it", () => {
   const env = {
-    PATH: '/bin', HOME: '/home/runner', LC_ALL: 'C.UTF-8', https_proxy: 'http://proxy:3128', NODE_EXTRA_CA_CERTS: '/ca.pem', GIT_CONFIG_COUNT: '0',
-    GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', RUNNER_TEMP: '/tmp/runner',
+    PATH: '/bin', HOME: '/home/runner', LC_ALL: 'C.UTF-8', TZ: 'UTC', https_proxy: 'http://proxy:3128', NODE_EXTRA_CA_CERTS: '/ca.pem', GIT_SSL_CAINFO: '/ca.pem',
+    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', GITHUB_GRAPHQL_URL: 'https://api.github.com/graphql', GITHUB_SHA: 'a'.repeat(40),
     INPUT_TOKEN: 'secret', GITHUB_TOKEN: 'ambient', GH_TOKEN: 'ambient', NPM_TOKEN: 'npm', NODE_AUTH_TOKEN: 'npm', ARTIFACT_ENDPOINT: 'https://key@store',
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'oidc', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc', ACTIONS_RUNTIME_TOKEN: 'runtime', ACTIONS_RESULTS_URL: 'https://results',
     GITHUB_ENV: '/tmp/env', GITHUB_PATH: '/tmp/path', GITHUB_STATE: '/tmp/state', GITHUB_OUTPUT: '/tmp/output', GITHUB_STEP_SUMMARY: '/tmp/summary',
+    // Credentials a job can set under the names the runner and git use.
+    GITHUB_PAT: 'pat', GITHUB_APP_PRIVATE_KEY: 'key', RUNNER_TOKEN: 'runner', GIT_TOKEN: 'git', GIT_ASKPASS: '/bin/askpass', GIT_SSH_COMMAND: 'ssh -i key',
+    GIT_CONFIG_PARAMETERS: "'http.extraheader=AUTHORIZATION: basic secret'", GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraheader', GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic secret',
+    // The run's description the step reads itself.
+    GITHUB_WORKFLOW_REF: 'owner/repo/.github/workflows/release.yml@refs/heads/main', GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: '/tmp/event.json', GITHUB_BASE_REF: 'main', RUNNER_TEMP: '/tmp/runner',
     npm_config_registry: 'https://registry.example.com/',
   };
   const passed = {
-    PATH: '/bin', HOME: '/home/runner', LC_ALL: 'C.UTF-8', https_proxy: 'http://proxy:3128', NODE_EXTRA_CA_CERTS: '/ca.pem', GIT_CONFIG_COUNT: '0',
-    GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', RUNNER_TEMP: '/tmp/runner',
+    PATH: '/bin', HOME: '/home/runner', LC_ALL: 'C.UTF-8', TZ: 'UTC', https_proxy: 'http://proxy:3128', NODE_EXTRA_CA_CERTS: '/ca.pem', GIT_SSL_CAINFO: '/ca.pem',
+    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', GITHUB_GRAPHQL_URL: 'https://api.github.com/graphql', GITHUB_SHA: 'a'.repeat(40),
   };
   assert.deepEqual(childEnv(env), passed);
   assert.deepEqual(childEnv(env, { GITHUB_TOKEN: 'given' }), { ...passed, GITHUB_TOKEN: 'given' });
