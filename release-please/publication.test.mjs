@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fakeApi } from './fake-api.mjs';
 import { checkPublished, earlierPublication, earlierRefusal, publication, refusal, releaseTagsByCommit, remoteReleaseTags, unpublishedEarlier } from './publication.mjs';
+import { DEFAULT_MANIFEST_FILE } from './release-files.mjs';
 
 const CLI = fileURLToPath(new URL('select-publication.mjs', import.meta.url));
 const PUBLISHED = fileURLToPath(new URL('check-published.mjs', import.meta.url));
@@ -16,10 +17,10 @@ const done = (name, conclusion) => ({ name, status: 'completed', conclusion });
 const NONE = { earlier: [], later: [] };
 const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GITHUB_ACTIONS: '', GITHUB_OUTPUT: '', GITHUB_REPOSITORY: '', GITHUB_API_URL: '', GITHUB_TOKEN: '' };
 
-// main with a remote: each release commit changes the manifest and is tagged
-// as release-please tags it, <path>/v<version>, and a push is the range of
-// main's commits from one commit to another.
-function scratch(t) {
+// main with a remote: each release commit changes the manifest (at
+// manifestFile) and is tagged as release-please tags it, <path>/v<version>,
+// and a push is the range of main's commits from one commit to another.
+function scratch(t, { manifestFile = DEFAULT_MANIFEST_FILE } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'publication-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const gitAt = repo => (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', env }).trim();
@@ -30,6 +31,7 @@ function scratch(t) {
   let versions = { quarry: '0.1.0', core: '0.1.0' };
   const commit = (message, files = {}) => {
     for (const [name, content] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(work, name)), { recursive: true });
       fs.writeFileSync(path.join(work, name), content);
       git('add', name);
     }
@@ -39,11 +41,11 @@ function scratch(t) {
   // A release commit of the versions given, tagged as release-please tags it.
   const release = (released, { tag = true } = {}) => {
     versions = { ...versions, ...released };
-    const sha = commit('chore: release main', { '.release-please-manifest.json': `${JSON.stringify(versions)}\n` });
+    const sha = commit('chore: release main', { [manifestFile]: `${JSON.stringify(versions)}\n` });
     if (tag) for (const [where, version] of Object.entries(released)) git('tag', where === '.' ? `v${version}` : `${where}/v${version}`, sha);
     return sha;
   };
-  const base = commit('feat: first', { '.release-please-manifest.json': `${JSON.stringify(versions)}\n` });
+  const base = commit('feat: first', { [manifestFile]: `${JSON.stringify(versions)}\n` });
   const remote = path.join(dir, 'remote.git');
   gitAt(dir)('init', '-q', '--bare', '-b', 'main', remote);
   git('remote', 'add', 'origin', remote);
@@ -304,6 +306,21 @@ test('the command writes the selection as step outputs, from a shallow clone too
   assert.equal(none.status, 0, none.stdout + none.stderr);
   assert.deepEqual(none.outputs, { tag: '', refusals: '' });
   assert.equal(none.stdout, `quarry: no release is tagged at ${later}; nothing to publish\n`);
+});
+
+// A repository that keeps its manifest elsewhere names it: the push's
+// release commits are those that changed that file, and one before the
+// push's head is refused.
+test('the command reads the manifest --manifest-file names', async t => {
+  const manifestFile = 'release/manifest.json';
+  const { base, release, push, clone, cli } = scratch(t, { manifestFile });
+  const first = release({ quarry: '0.2.0' });
+  const head = release({ quarry: '0.3.0' });
+  push();
+  const run = await cli(clone(), ['--path', 'quarry', '--pushed', `${base}..${head}`, '--workflow', 'release-please.yml', '--manifest-file', manifestFile]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.outputs.tag, 'quarry/v0.3.0');
+  assert.equal(run.outputs.refusals, refusal({ tag: 'quarry/v0.2.0', commit: first }, { path: 'quarry', repository: REPOSITORY, head, workflow: 'release-please.yml' }));
 });
 
 test('the command refuses incomplete arguments and a push outside the history', async t => {

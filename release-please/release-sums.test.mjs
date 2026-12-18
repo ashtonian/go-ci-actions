@@ -469,6 +469,29 @@ test("a push is read from a shallow clone's fetched history, and one the history
   assert.equal(run.stderr, `check-release-sums failed: the push's before commit ${zero} is not in the history; check each release commit with --release-commit\n`);
 });
 
+// A repository that keeps release-please's files elsewhere names them: the
+// release PR check and the push's check read the manifest --manifest-file
+// names, at each commit they check.
+const ELSEWHERE = { configFile: 'release/config.json', manifestFile: 'release/manifest.json' };
+
+test('the release PR check reads the manifest --manifest-file names', async t => {
+  const { git, releasePullRequest, clone, prCheck } = scratch(t, ELSEWHERE);
+  const head = releasePullRequest();
+  const run = await prCheck(clone(), ['--manifest-file', ELSEWHERE.manifestFile]);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, okLine(head, git('rev-parse', 'main')));
+});
+
+test("a push's check reads the manifest --manifest-file names", async t => {
+  const { git, base, releasePullRequest, clone, cli } = scratch(t, ELSEWHERE);
+  git('merge', '-q', '--no-ff', '-m', `${TITLE} (#1)`, releasePullRequest());
+  const release = git('rev-parse', 'HEAD');
+  git('push', '-q', 'origin', 'main');
+  const run = cli(clone(), '--pushed', `${base}..${release}`, '--release-shas', '', '--manifest-file', ELSEWHERE.manifestFile);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, holds(release));
+});
+
 // A branch that merged main after a release: the merge changes the manifest
 // to the release's versions, which release-please tagged (tag) on the release
 // commit it merges. That commit lacks its go.work.sum line, as 0.20.0's did.

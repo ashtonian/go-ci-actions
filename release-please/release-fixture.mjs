@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { fakeApi } from './fake-api.mjs';
 import { goModSum } from './gomod.mjs';
 import { githubApi } from './github-api.mjs';
+import { DEFAULT_CONFIG_FILE, DEFAULT_MANIFEST_FILE } from './release-files.mjs';
 import { DEFAULT_RELEASE_PLEASE_AUTHOR, RELEASE_PLEASE_AUTHOR_VARIABLE, WEB_FLOW } from './release-sums.mjs';
 
 export const CHECK_CLI = fileURLToPath(new URL('check-release-sums.mjs', import.meta.url));
@@ -67,7 +68,9 @@ export const pullRequest = (head, { number = PULL_NUMBER, labels = [RELEASE_LABE
   labels: labels.map(name => ({ name })),
 });
 
-export function scratch(t) {
+// scratch builds the workspace, its release-please config and manifest at
+// configFile and manifestFile.
+export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DEFAULT_MANIFEST_FILE } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-sums-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const gitAt = repo => (...args) => execFileSync('git', ['-C', repo, '-c', `user.name=${OWNER.name}`, '-c', `user.email=${OWNER.email}`, ...args], { encoding: 'utf8', env }).trim();
@@ -258,8 +261,8 @@ export function scratch(t) {
     'go.work.sum': line('0.1.0', CORE),
     'core/go.mod': CORE,
     'provider/go.mod': provider('0.1.0'),
-    '.release-please-manifest.json': manifest('0.1.0'),
-    'release-please-config.json': '{"separate-pull-requests": false, "packages": {"core": {}, "provider": {}}}\n',
+    [manifestFile]: manifest('0.1.0'),
+    [configFile]: '{"separate-pull-requests": false, "packages": {"core": {}, "provider": {}}}\n',
   }, 'feat(core): first');
   const remote = path.join(dir, 'remote.git');
   const remoteGit = (...args) => gitAt(dir)('--git-dir', remote, ...args);
@@ -272,7 +275,7 @@ export function scratch(t) {
   const releasePullRequest = ({ sum = goModSum(CORE), files = {}, view = RELEASE_PLEASE } = {}) => {
     git('switch', '-q', '-C', RELEASE_BRANCH, 'main');
     const head = commit({
-      '.release-please-manifest.json': manifest('0.2.0'),
+      [manifestFile]: manifest('0.2.0'),
       'provider/go.mod': provider('0.2.0'),
       'go.work.sum': `${line('0.1.0', CORE)}example.com/r/core v0.2.0/go.mod ${sum}\n`,
       ...files,
@@ -317,5 +320,5 @@ export function scratch(t) {
   const requests = async () => (server === undefined ? [] : (await server).requests);
   // the release PR check (check-release-sums.mjs --pull-request) of the release PR from a clone.
   const prCheck = (repo, args = [], extra = {}) => run(CHECK_CLI, ['--checkout', repo, '--pull-request', ...args], extra);
-  return { git, commit, github, api, requests, base, releasePullRequest, push, changeCore, CHANGED, clone, cli, run, prCheck, remote, remoteGit, work };
+  return { git, commit, github, api, requests, base, releasePullRequest, push, changeCore, CHANGED, clone, cli, run, prCheck, remote, remoteGit, work, configFile, manifestFile };
 }

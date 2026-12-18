@@ -13,11 +13,12 @@ const MERGER = { name: 'merger', email: 'merger@example.com' };
 
 // make release-merge from a clone that makes commits as MERGER (identity
 // false: as no one) and signs them with an SSH key of its own (signing
-// false: one that names a key it lacks). The fixture's runs plus the clone,
-// the requests that wrote to GitHub, and the moves of another push at
+// false: one that names a key it lacks), over a workspace whose
+// release-please files are files (scratch's). The fixture's runs plus the
+// clone, the requests that wrote to GitHub, and the moves of another push at
 // either point of the merge's push.
-function merging(t, { signing = true, identity = true } = {}) {
-  const fixture = scratch(t);
+function merging(t, { signing = true, identity = true, files } = {}) {
+  const fixture = scratch(t, files);
   const keys = fs.mkdtempSync(path.join(os.tmpdir(), 'release-merge-key-'));
   t.after(() => fs.rmSync(keys, { recursive: true, force: true }));
   const key = path.join(keys, 'signing-key');
@@ -89,6 +90,30 @@ test('a release PR the check passes is merged as a signed merge of its head onto
   const shown = await pull(PULL_NUMBER);
   assert.deepEqual({ state: shown.state, merged: shown.merged, merge: shown.merge_commit_sha }, { state: 'closed', merged: true, merge: merged });
   assert.deepEqual(await writes(), []);
+});
+
+// A repository that keeps release-please's files elsewhere names them: the
+// merge checks the release PR against the manifest --manifest-file names and
+// requires the labels the config --config-file names gives.
+test('the merge reads the config and manifest the flags name', async t => {
+  const files = { configFile: 'release/config.json', manifestFile: 'release/manifest.json' };
+  const { git, push, releasePullRequest, merge, remoteRef, parents, api } = merging(t, { files });
+  push({ [files.configFile]: `{"label": "${RELEASE_LABEL},release", "separate-pull-requests": false, "packages": {"core": {}, "provider": {}}}\n` }, 'chore: label');
+  const head = releasePullRequest();
+  const target = git('rev-parse', 'main');
+  const flags = ['--config-file', files.configFile, '--manifest-file', files.manifestFile];
+
+  let run = await merge(flags);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.ok(run.stdout.startsWith(`error: release PR #${PULL_NUMBER} lacks 'release', which release-please finds a merged release PR by:`), run.stdout);
+
+  await api.post(`repos/${REPOSITORY}/issues/${PULL_NUMBER}/labels`, { labels: ['release'] });
+  run = await merge(flags);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const merged = remoteRef('refs/heads/main');
+  assert.deepEqual(parents(merged), [target, head]);
+  assert.ok(run.stdout.startsWith(`${okLine(head, target)}\n`), run.stdout);
+  assert.ok(run.stdout.endsWith(`merged release PR #${PULL_NUMBER} as ${merged} onto ${target}\n`), run.stdout);
 });
 
 // GitHub can handle a push that merges the release PR and deletes its

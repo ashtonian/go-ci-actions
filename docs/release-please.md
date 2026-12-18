@@ -2803,7 +2803,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   from its first-parent chain and from `release-shas`, from a shallow clone too,
   and a push the history lacks failing closed; a branch's merge of main after a
   release releasing nothing; each package's tag as release-please names it; the
-  command's arguments and refusals; the lines through the workspace's
+  release PR check and a push's check reading a manifest at a path
+  `--manifest-file` names; the command's arguments and refusals; the lines
+  through the workspace's
   replacements and the workspaces the go command cannot load; the release commit
   checks run from a copy of the tools without their dependencies.
 - `publication.test.mjs`: scratch repositories with tagged release commits: the
@@ -2813,6 +2815,7 @@ titled `Release notes`, naming a commit (short sha and subject) or
   later releases from the run's tagged commits, and an earlier release refused
   when no run publishes it, it has no run, or its runs cannot be read; the
   command's step outputs from a shallow clone against a fake Actions API, its
+  release commits read from the manifest `--manifest-file` names, its
   argument and history errors, and a run from the tools without their
   dependencies; the remote's release tags as it has them now; `checkPublished`
   for each `publish` result, a registry holding the version, one that cannot be
@@ -2834,11 +2837,16 @@ titled `Release notes`, naming a commit (short sha and subject) or
   and the dry run; the wait through an open, a closed unmerged or a failed read,
   and a merge it never shows or shows as another commit; a merger who cannot
   sign or has no git identity; the dry run; each refusal pushing nothing and
-  writing nothing to GitHub; answers it cannot read and flags it refuses.
+  writing nothing to GitHub; answers it cannot read and flags it refuses; the
+  labels and manifest read from the files `--config-file` and
+  `--manifest-file` name.
 - `merged-release.test.mjs`: `awaitPushedRelease` against a fake pulls API with
   an injected clock: commits that merged no release PR waiting for nothing; a
   release PR shown merged at once, after a failed read and on the third read;
-  the bound; an answer that is not the pull request.
+  the bound; an answer that is not the pull request; the release command
+  (`run.mjs`) against a fake GitHub, waiting for the release PR by the labels of
+  the config `--config-file` names and loading that config and the manifest
+  `--manifest-file` names.
 - `commit-messages.test.mjs`: messages that parse, among them the
   ashtonian/pkg#289 body line and others release-please indents, lines it cannot
   indent, two `BREAKING CHANGE` footers, an override's swallowed `!` header,
@@ -2864,8 +2872,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   release and no pull request, and a multiline value surviving its delimiter.
 - `fake-api.mjs`: the tests' GitHub API and npm registry on a local port,
   recording each request with its method and body.
-- `release-fixture.mjs`: the release checks' scratch workspace, its remote and
-  clones, the release PR release-please builds, and GitHub's view of each
+- `release-fixture.mjs`: the release checks' scratch workspace, with its
+  release-please config and manifest at the default paths or at those given,
+  its remote and clones, the release PR release-please builds, and GitHub's view of each
   commit, of the pull requests from the release branch and of workflow runs, in
   memory and through `fake-api.mjs`.
 - `root-group-fixture.mjs`: the release files of a Go repository whose root
