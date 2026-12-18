@@ -306,12 +306,16 @@ export async function releasePullRequestOptions({ api, repository, remote = 'ori
 }
 
 async function defaultBranch(api, repository) {
+  const reading = `reading ${repository}'s default branch (--branch names it instead)`;
+  let repo;
   try {
-    const repo = await api.get(`repos/${repository}`);
-    return repo.default_branch;
+    repo = await api.get(`repos/${repository}`);
   } catch (err) {
-    throw new Error(`reading ${repository}'s default branch (--branch names it instead): ${err.message}`);
+    throw new Error(`${reading}: ${err.message}`);
   }
+  const branch = repo?.default_branch;
+  if (typeof branch !== 'string' || branch === '') throw new Error(`${reading}: GitHub answered with default_branch ${JSON.stringify(branch)}`);
+  return branch;
 }
 
 // releasePleaseAuthor returns {account, source}: the account release-please's

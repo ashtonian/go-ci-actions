@@ -253,6 +253,12 @@ test("the release PR check fails closed when GitHub's answers cannot be read", a
   assert.equal(run.status, 2, run.stdout + run.stderr);
   assert.match(run.stderr, new RegExp(`^check-release-sums failed: reading ${REPOSITORY}'s default branch \\(--branch names it instead\\): GET http://127\\.0\\.0\\.1:\\d+/repos/${REPOSITORY}: HTTP 500\\n$`));
   github.status = undefined;
+  // An answer that names no branch, which would otherwise name a release branch of its own.
+  for (const [body, named] of [[{}, 'undefined'], [{ default_branch: null }, 'null'], [{ default_branch: '' }, '""'], [null, 'undefined']]) {
+    github.refuse = url => (url.pathname === `/repos/${REPOSITORY}` ? { status: 200, body } : undefined);
+    run = await prCheck(repo, [], { RELEASE_PLEASE_AUTHOR: '' });
+    assert.deepEqual([run.status, run.stdout, run.stderr], [2, '', `check-release-sums failed: reading ${REPOSITORY}'s default branch (--branch names it instead): GitHub answered with default_branch ${named}\n`]);
+  }
   github.refuse = url => (url.pathname === `/repos/${REPOSITORY}` ? undefined : { status: 500, body: {} });
   run = await prCheck(repo, [], { RELEASE_PLEASE_AUTHOR: '' });
   assert.equal(run.status, 2, run.stdout + run.stderr);

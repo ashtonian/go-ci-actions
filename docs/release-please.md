@@ -2355,7 +2355,10 @@ the run with
   check could not read the repository from GitHub's API, so it refuses. A 404 is
   a repository name that is wrong (`--repo`, or `GITHUB_REPOSITORY` in a
   workflow) or a token that cannot see a private repository; a 5xx or a timeout
-  is GitHub's, so rerun. Passing `--branch <branch>` skips the read.
+  is GitHub's, so rerun. `GitHub answered with default_branch …` in place of the
+  request is an answer that names no branch: check that `GITHUB_API_URL` is
+  GitHub's API and not a proxy's page. Passing `--branch <branch>` skips the
+  read.
 - **`no open release PR from release-please--branches--main into main`** or
   **`<n> open release PRs …`** from `release-merge`: there is nothing to merge
   yet, or a release PR was reopened beside the one release-please keeps. Check
@@ -2872,7 +2875,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   account, amended, committed by `web-flow` without a verified signature, of
   another message, main merged in) refused by both checks; the author from the
   environment and the repository variable; a private remote read with the token,
-  and refused with another; GitHub's API failing closed; no
+  and refused with another; GitHub's API failing closed, an answer without a
+  default branch included; no
   release branch, a branch with nothing main lacks, a merge releasing nothing
   and an unreachable remote failing closed; release commits merged behind main
   and current; versions a workspace `go.sum` holds; a push's release commits
