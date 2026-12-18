@@ -77,7 +77,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: ./
@@ -701,19 +701,33 @@ jobs:
         working-directory: release-please
       - name: Lay out the workspace fixture as a repository
         run: |
-          src=release-please/testdata/workspace-ccead9df
-          dest=.release-please-smoke
-          (cd "$src" && find . -type f -name '*.txt') | while IFS= read -r file; do
-            target="$dest/${file%.txt}"
-            mkdir -p "$(dirname "$target")"
-            cp "$src/$file" "$target"
-          done
-          git -C "$dest" init -q
-          git -C "$dest" add -A
+          git init -q .release-please-smoke
+          bash release-please/testdata/lay-out-workspace.sh .release-please-smoke
       - uses: ./release-please
         with:
           command: check-config
           path: .release-please-smoke
+      # The same files in a clone actions/checkout left its credentials in,
+      # which the action refuses. Last, so that no step running release-please's
+      # dependencies before it has the job's token on disk.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .release-please-credentials
+          persist-credentials: true
+      - name: Lay out the same files in that clone
+        run: |
+          git -C .release-please-credentials rm -rq .
+          bash release-please/testdata/lay-out-workspace.sh .release-please-credentials
+      - id: credentials
+        continue-on-error: true
+        uses: ./release-please
+        with:
+          command: check-config
+          path: .release-please-credentials
+      - name: The clone with credentials was refused
+        env:
+          OUTCOME: ${{ steps.credentials.outcome }}
+        run: test "$OUTCOME" = failure
   # A pull request (or a run dispatched on its branch) whose selected jobs
   # passed records a receipt for the tree it tested; the push of that tree
   # then skips them (scope job).
