@@ -983,7 +983,11 @@ it.
 `test/runner_labels_test.py` covers every place a workflow names a runner, the
 scoped and per-scope label files, and that a missing, failing or malformed
 service passes with a warning while a definitive list fails; the smoke job
-runs it too. The history tests cover already-passed's decision over earlier runs and the
+runs it too. `test/private_references_test.py` covers case-insensitive
+extended patterns over tracked text, a path reported by its position and
+never its name, binary and untracked files skipped, and every way to run
+without patterns failing closed; the smoke job runs it and the packaged action
+over this repository. The history tests cover already-passed's decision over earlier runs and the
 packaged action against a stub API. The buildx-cache tests cover the tag per
 ref and platform, the GitHub-cache fallback, input validation, and the
 packaged action refusing a multi-platform cache on a two-node builder. The scope tests cover globs, Go package
@@ -1011,6 +1015,44 @@ changes; do not infer a speedup from unrelated repositories.
 
 The fresh job-isolated cache approach is described in
 [CloudX's article](https://www.cloudx.ai/posts/setup-go).
+
+## Private references
+
+`ashtonian/go-ci-actions/private-references@FULL_COMMIT_SHA` fails when a
+tracked file of a public repository names private code, in its text or its
+path. The patterns name what they guard, so they live in an Actions secret,
+never in the repository, and the check never prints them or the text they
+matched: a matching line is reported as `path:line`, and a matching path by
+its position in `git ls-files` (`tracked path #N`, or `tracked path #N:line`
+for a line in it).
+
+```yaml
+      - uses: actions/checkout@<sha>
+        with: {persist-credentials: false}
+      - uses: ashtonian/go-ci-actions/private-references@FULL_COMMIT_SHA
+        with:
+          patterns: ${{ secrets.PRIVATE_REFERENCE_PATTERNS }}
+```
+
+Inputs: `patterns` (required), one POSIX extended regular expression per line
+(`git grep -E`), matched case-insensitively, with blank lines and lines
+starting with `#` ignored; `path` (`.`), the checkout whose repository's
+tracked files are checked. Binary files (`git grep -I`) and untracked files
+are not read. Permissions: the checkout's `contents: read`. Python 3.9+ and
+git.
+
+| Exit | Meaning | What to do |
+|---|---|---|
+| 0 | No tracked line or path matches | Nothing |
+| 1 | Each match is listed as `path:line` or `tracked path #N` | Describe the code generically ("a downstream consumer"). Find `tracked path #N` with `git ls-files -z \| tr '\0' '\n' \| sed -n Np` |
+| 2 | No patterns (the secret is unset or empty, or holds only comments), a pattern git rejects, or the directory is not in a repository | Set the secret; git's own message is withheld because it can quote a pattern, so test a new pattern locally |
+
+A pull request from a fork gets no secrets, so the step fails there; run it
+only where the secret is available. Locally, pass a file of the same patterns
+from the repository's directory:
+`python3 <go-ci-actions checkout>/lib/private_references.py patterns-file`.
+Replace the secret to change the patterns
+(`gh secret set PRIVATE_REFERENCE_PATTERNS -R owner/name < patterns-file`).
 
 ## Workflow artifacts
 

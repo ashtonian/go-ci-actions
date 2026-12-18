@@ -90,6 +90,32 @@ jobs:
         run: python3 -m unittest discover -s test -p acceptance_test.py
       - name: Runner label check
         run: python3 -m unittest discover -s test -p runner_labels_test.py
+      - name: Private reference check
+        run: python3 -m unittest discover -s test -p private_references_test.py
+      # The packaged action over this repository: a pattern no tracked line
+      # matches passes, and one this step's own text matches fails.
+      - uses: ./private-references
+        with:
+          patterns: "^no tracked line starts so:[x]{3}$"
+      - id: private-hit
+        continue-on-error: true
+        uses: ./private-references
+        with:
+          patterns: "private-references-smoke"
+      - name: The packaged check fails on a match
+        env:
+          OUTCOME: ${{ steps.private-hit.outcome }}
+        run: test "$OUTCOME" = failure
+      - name: The check reports a match by place, exit 1, and never the pattern
+        env:
+          PRIVATE_REFERENCE_PATTERNS: "private-references-smoke"
+        run: |
+          status=0
+          python3 -B lib/private_references.py 2>"$RUNNER_TEMP/private-references.err" || status=$?
+          cat "$RUNNER_TEMP/private-references.err"
+          test "$status" -eq 1
+          grep -q '^\.github/workflows/ci\.yml:[0-9]*: names private code$' "$RUNNER_TEMP/private-references.err"
+          if grep -q 'private-references-smoke' "$RUNNER_TEMP/private-references.err"; then exit 1; fi
       # This repository's own workflows, against the runner label service
       # when the runner names one; it warns and passes when none answers.
       - name: Check this repository's runner labels

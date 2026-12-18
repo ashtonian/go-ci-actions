@@ -3,6 +3,12 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.15.0
+
+- **private-references:** a new action that fails when a tracked file names
+  private code, by patterns kept in a secret, reporting `path:line` or a
+  path's position and never the pattern or the text it matched.
+
 ## v1.14.1
 
 - **artifacts:** mask the endpoint's host name as well as the secret's value.
