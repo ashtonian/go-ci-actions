@@ -2005,7 +2005,9 @@ changes `release-please/**` or `lib/policy.cjs` (the scope action's
 `testdata/workspace-ccead9df` as a git repository, `.release-please-smoke`, and
 runs the action itself on it with `command: check-config`, which installs
 release-please through the step and checks a workspace of linked modules end to
-end.
+end. It then lays the same files out in a clone `actions/checkout` left its
+credentials in, `.release-please-credentials`, and requires the action to
+refuse it.
 
 Locally, the commands run from this directory against any clone ([Local
 commands](#local-commands)); `run.mjs --dry-run` shows the release PR a change
