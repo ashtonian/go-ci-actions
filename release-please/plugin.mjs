@@ -89,11 +89,12 @@ export class FirstParentPlugin extends ManifestPlugin {
     return read;
   }
 
-  // sinceStart drops the commits from before paths became release paths. A
+  // sinceStart drops the commits from before paths' changes were their own. A
   // module split out of another lists the changes since the split; those
   // before it shipped in the path that held its files then. Paths sharing a
-  // parse keep what the earliest of them would; a path whose start is not in
-  // the history read keeps everything.
+  // parse keep what the earliest of them would; a path without a start keeps
+  // everything: no other release path held its files, or the history read
+  // does not show one.
   sinceStart(commits, paths) {
     const { mergeOf, positionOf = new Map(), startOf = new Map() } = this.history;
     const starts = paths.map(path => positionOf.get(startOf.get(path)));

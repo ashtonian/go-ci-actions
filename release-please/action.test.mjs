@@ -199,10 +199,18 @@ test('the step runs the command and writes its outputs as the action\'s', t => {
   assert.deepEqual(result.outputs, { tag: 'core/v0.2.0', refusals: '' });
 
   // A tool's failure is the step's, with its outputs.
-  result = run({ command: 'select-publication', 'release-path': 'core', pushed: `${'0'.repeat(40)}..${head}` });
+  result = run({ command: 'select-publication', 'release-path': 'core', pushed: `${'1'.repeat(40)}..${head}` });
   assert.equal(result.status, 2);
-  assert.match(result.stderr, /the push's before commit 0{40} is not in the history/);
+  assert.match(result.stderr, /the push's before commit 1{40} is not in the history/);
   assert.deepEqual(result.outputs, { tag: '', refusals: '' });
+
+  // A push that creates the branch has no before, and publishes all the same.
+  const created = `${'0'.repeat(40)}..${head}`;
+  result = run({ command: 'select-publication', 'release-path': 'core', pushed: created });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.outputs, { tag: 'core/v0.2.0', refusals: '' });
+  result = run({ command: 'check-release-sums', pushed: created });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 
   // Inputs no command can run with fail before anything runs.
   result = run({ command: 'select-publication', 'release-path': 'core', package: 'x' });

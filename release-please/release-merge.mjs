@@ -3,7 +3,8 @@
 // check passed onto the main that check read, and no other. It makes the
 // merge commit itself (parents: that main and that head; tree: the head's;
 // subject: the release PR's title and number; signed with the merger's key)
-// and, unless a workflow run that rebuilds the release PR has yet to finish,
+// and, unless a workflow run that rebuilds the release PR has yet to finish
+// or no run shows CI passing for what it releases (ci-verdict.mjs),
 // pushes it in one atomic push that moves main to it under a lease on the
 // main the check read and keeps the release branch under a lease on the head
 // the check passed. A push to main after the check, or a rebuild of the
@@ -22,9 +23,11 @@
 //
 //   node release-merge.mjs [--repo owner/name] [--remote origin] [--branch <default branch>] [--checkout .] [--merged-wait 120] [--settle-wait 10]
 //     [--config-file release-please-config.json] [--manifest-file .release-please-manifest.json]
-//     [--release-workflow release-please.yml] [--release-pr-workflow release-pr.yml] [--dry-run]
+//     [--release-workflow release-please.yml] [--release-pr-workflow release-pr.yml]
+//     [--ci-workflow ci.yml] [--ci-job ci] [--skip-ci-check] [--dry-run]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
+import { CI_OPTIONS, ciVerdict, parseCiOptions } from './ci-verdict.mjs';
 import { GITHUB_API_URL, HttpError, githubApi } from './github-api.mjs';
 import { awaitMergeCommit, parseMergedWait, parseWait, releaseLabels, watchPullRequest } from './merged-release.mjs';
 import { WORKFLOW_FILE } from './publication.mjs';
@@ -50,22 +53,23 @@ function parseOptions() {
       // The workflows whose runs rebuild the release PR: the release PR
       // workflow's, which builds it, and the release workflow's for a push to
       // the target branch, each of which starts a release PR run when it
-      // completes.
-      'release-workflow': { type: 'string', default: 'release-please.yml' },
+      // completes. CI's runs are read by the release workflow's name too.
+      ...CI_OPTIONS,
       'release-pr-workflow': { type: 'string', default: 'release-pr.yml' },
+      // Merge though no run shows CI passing, for an operator who has to.
+      'skip-ci-check': { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
     },
     allowPositionals: false,
   });
   if (!/^[^/\s]+\/[^/\s]+$/.test(values.repo ?? '')) throw new Error(`give --repo owner/name, or set GITHUB_REPOSITORY (got ${JSON.stringify(values.repo)})`);
-  for (const name of ['release-workflow', 'release-pr-workflow']) {
-    if (!WORKFLOW_FILE.test(values[name])) throw new Error(`--${name} takes a workflow's file name, such as release-please.yml, not ${JSON.stringify(values[name])}`);
-  }
+  const ci = parseCiOptions(values);
+  if (!WORKFLOW_FILE.test(values['release-pr-workflow'])) throw new Error(`--release-pr-workflow takes a workflow's file name, such as release-pr.yml, not ${JSON.stringify(values['release-pr-workflow'])}`);
   const mergedWaitMs = parseMergedWait(values['merged-wait']);
   const settleWaitMs = parseWait('--settle-wait', values['settle-wait']);
   // The settle wait runs within the merged wait, from GitHub's first answer.
   if (settleWaitMs >= mergedWaitMs) throw new Error(`--settle-wait must be less than --merged-wait, got ${values['settle-wait']} and ${values['merged-wait']}`);
-  return { ...values, mergedWaitMs, settleWaitMs };
+  return { ...values, ci, mergedWaitMs, settleWaitMs };
 }
 
 // An argument as a POSIX shell reads it back.
@@ -223,9 +227,32 @@ async function main() {
     return true;
   };
 
+  // The push tags what it merges, and a published module version can't be
+  // taken back, while that push's own CI runs only after its tags exist.
+  const refuseWithoutCi = async () => {
+    let verdict;
+    try {
+      verdict = await ciVerdict(api, args.repo, { releasePr: `release PR #${pull.number}`, head: result.head, target: result.target, branch: options.branch, releaseBranch: options.releaseBranch, ...args.ci });
+    } catch (err) {
+      if (!args['skip-ci-check']) throw new Error(`reading whether CI passed for release PR #${pull.number}: ${err.message}; nothing merged`, { cause: err });
+      verdict = { passed: false, text: `whether CI passed for release PR #${pull.number} could not be read (${err.message})` };
+    }
+    if (verdict.passed) {
+      console.log(verdict.text);
+      return false;
+    }
+    if (args['skip-ci-check']) {
+      console.log(`warning: merging without CI (--skip-ci-check): ${verdict.text}`);
+      return false;
+    }
+    refuse(`${verdict.text}. ${verdict.remedy}`, pull.number);
+    return true;
+  };
+
   const mergeArgs = commitArgs(`${result.head}^{tree}`, [result.target, result.head], `${result.title} (#${pull.number})`);
   if (args['dry-run']) {
     if (await refuseRebuild()) return;
+    if (await refuseWithoutCi()) return;
     console.log(`dry run, not merging: ${['git', ...mergeArgs].map(shellWord).join(' ')}, then ${command(mergeUpdates('<merge>', result.target, result.head))}`);
     return;
   }
@@ -246,6 +273,7 @@ async function main() {
     throw new Error(`${err.message}. Set up commit signing (git config user.signingkey) and run it again; nothing merged`, { cause: err });
   }
   if (await refuseRebuild()) return;
+  if (await refuseWithoutCi()) return;
 
   const status = push('merging', mergeUpdates(merge, result.target, result.head));
   let refs;

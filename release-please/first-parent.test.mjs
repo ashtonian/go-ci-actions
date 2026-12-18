@@ -446,25 +446,77 @@ test("readHistory pairs a revert with what it undid on the same merge's branch",
   assert.equal(revertedWithin.has(revertOfMain), false);
 });
 
-test('readHistory finds where each release path joined the config, at the merge that added it', t => {
+const CONFIG_FILE = 'release-please-config.json';
+
+test("readHistory starts a path at the merge that split it out of another, and not one the config's first version names", t => {
   const { work, git, commitFile, merge } = scratchRepo(t);
   const before = commitFile('a', 'chore: root');
   const config = packages => JSON.stringify({ packages: Object.fromEntries(packages.map(p => [p, {}])) });
-  const scaffold = commitFile('release-please-config.json', config(['quarry']));
+  const scaffold = commitFile(CONFIG_FILE, config(['quarry']));
   const other = commitFile('b', 'fix(quarry): unrelated');
   git('switch', '-q', '-c', 'split');
-  const onBranch = commitFile('release-please-config.json', config(['quarry', 'quarry/client']));
+  const onBranch = commitFile(CONFIG_FILE, config(['quarry', 'quarry/client']));
   git('switch', '-q', 'main');
   const split = merge('split', 'feat(quarry/client)!: its own module (#9)');
-  commitFile('release-please-config.json', config(['quarry/client']));
+  commitFile(CONFIG_FILE, config(['quarry/client']));
 
-  const { startOf, positionOf } = readHistory(work, 'HEAD', { configFile: 'release-please-config.json' });
+  const { startOf, positionOf } = readHistory(work, 'HEAD', { configFile: CONFIG_FILE });
 
-  assert.deepEqual(Object.fromEntries(startOf), { quarry: scaffold, 'quarry/client': split }, 'a path dropped later keeps its start');
+  assert.deepEqual(Object.fromEntries(startOf), { 'quarry/client': split }, 'a path keeps its start when the one it left is dropped');
   assert.equal(positionOf.has(onBranch), false, 'only chain commits have a place');
   assert.deepEqual([before, scaffold, other, split].map(sha => positionOf.get(sha)), [0, 1, 2, 3]);
   assert.equal(readHistory(work, 'HEAD').startOf.size, 0, 'no config path, no starts');
 });
+
+// Each version of the config is one commit on main; starts names the version
+// each path's changes are its own from, and a path missing there has no start.
+const pathStarts = [
+  {
+    name: "a path beside the others' files has no start",
+    versions: [{ packages: { core: {} } }, { packages: { core: {}, tools: {}, 'core-x': {} } }],
+    starts: {},
+  },
+  {
+    name: 'the root path holds every path below it',
+    versions: [{ packages: { '.': {} } }, { packages: { '.': {}, client: {} } }],
+    starts: { client: 1 },
+  },
+  {
+    name: 'a path the others always excluded has no start',
+    versions: [{ packages: { '.': { 'exclude-paths': ['sdk/'] } } }, { packages: { '.': { 'exclude-paths': ['sdk/'] }, 'sdk/go': {} } }],
+    starts: {},
+  },
+  {
+    name: "the config's own exclude-paths is each package's default",
+    versions: [
+      { 'exclude-paths': ['sdk'], packages: { '.': {}, core: { 'exclude-paths': [] } } },
+      { 'exclude-paths': ['sdk'], packages: { '.': {}, core: {}, sdk: {}, 'core/client': {} } },
+    ],
+    starts: { 'core/client': 1 },
+  },
+  {
+    name: 'a path excluded before it joined starts where it was excluded',
+    versions: [{ packages: { core: {} } }, { packages: { core: { 'exclude-paths': ['core/client'] } } }, { packages: { core: {}, 'core/client': {} } }],
+    starts: { 'core/client': 1 },
+  },
+  {
+    name: 'a path that left for its parent and came back starts where it came back',
+    versions: [{ packages: { core: {}, 'core/client': {} } }, { packages: { core: {} } }, { packages: { core: {}, 'core/client': {} } }],
+    starts: { 'core/client': 2 },
+  },
+];
+for (const { name, versions, starts } of pathStarts) {
+  test(`readHistory finds where a release path's changes are its own: ${name}`, t => {
+    const { work, commitFile } = scratchRepo(t);
+    commitFile('a', 'chore: root');
+    const shas = versions.map(config => commitFile(CONFIG_FILE, JSON.stringify(config)));
+
+    const { startOf } = readHistory(work, 'HEAD', { configFile: CONFIG_FILE });
+
+    const expected = Object.fromEntries(Object.entries(starts).map(([path, version]) => [path, shas[version]]));
+    assert.deepEqual(Object.fromEntries(startOf), expected);
+  });
+}
 
 test('readHistory refuses a release-please config that is not JSON, naming the commit', t => {
   const { work, commitFile } = scratchRepo(t);
