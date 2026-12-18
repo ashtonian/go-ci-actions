@@ -50,7 +50,6 @@ export const COMMANDS = {
 const PASSED = new RegExp('^(' + [
   'PATH', 'HOME', 'USER', 'LOGNAME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'LANG', 'LANGUAGE', 'LC_\\w+', 'TZ', 'TMPDIR', 'TEMP', 'TMP',
   'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR',
-  'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'HOMEDRIVE', 'HOMEPATH',
   '(HTTPS?|NO|ALL)_PROXY', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_(FILE|DIR)', 'GIT_SSL_CA(INFO|PATH)',
   'GITHUB_(ACTIONS|REPOSITORY|API_URL|GRAPHQL_URL|SERVER_URL|SHA)',
 ].join('|') + ')$', 'i');
@@ -232,7 +231,11 @@ function runStep(step, { env, scratch }) {
   return { status: run.status ?? 1, outputs };
 }
 
-export async function main(env = process.env) {
+// main runs the command env's inputs name on platform, and returns its exit
+// status. It refuses Windows, where npm is a script only a shell runs and no
+// test here covers the tools.
+export async function main(env = process.env, platform = process.platform) {
+  if (platform === 'win32') throw new Error('this action runs on Linux and macOS runners, not on Windows; run the job on one of them');
   const inputs = inputsOf(env);
   let payload;
   const event = () => {

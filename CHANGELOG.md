@@ -15,7 +15,8 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   it names exactly, no `GITHUB_*`, `RUNNER_*` or `GIT_*` wildcard among them,
   so no other secret in the job reaches release-please's dependencies. The
   commands that install it refuse a checkout that keeps the credentials
-  `actions/checkout` persists; set `persist-credentials: false`. A root
+  `actions/checkout` persists; set `persist-credentials: false`. It runs on
+  Linux and macOS runners and refuses Windows. A root
   module tagged `v<version>` releases in a linked group by the `component` its
   config sets, which release-please's own `linked-versions` plugin cannot do
   ([googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),

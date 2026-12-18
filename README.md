@@ -1088,7 +1088,8 @@ environment it names exactly (what node, npm and git need, the runner's proxy
 and certificates, and the six `GITHUB_*` values the tools read), so no other
 secret reaches release-please's dependencies. The commands that install it
 refuse a checkout that keeps its credentials, so check out with
-`persist-credentials: false`. Outputs: `releases-created`,
+`persist-credentials: false`. It runs on Linux and macOS runners and refuses
+Windows. Outputs: `releases-created`,
 `paths-released`, `release-shas`, `prs-created`, `pr`, `prs`, `tag` and
 `refusals`. [docs/release-please.md](docs/release-please.md) describes the
 commands, the release and release PR workflows a repository runs them from,

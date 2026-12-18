@@ -3,7 +3,8 @@ description: >-
   Run release-please with first-parent release notes, linked Go module versions
   and go.work.sum in the release PR, and the checks around a release: the pull
   request's commits, the configuration, a release commit's go.work.sum, and the
-  npm publication of a release tagged at a push's commit.
+  npm publication of a release tagged at a push's commit. Linux and macOS
+  runners.
 inputs:
   command:
     description: "release, in a push's run: creates the releases a merged release PR describes. release-pr: opens or updates the release PR, then checks it is release-please's build. check-commits, in a pull request: fails naming each commit whose type, breaking-change notes or issue references the release notes would lose. check-config: checks the configuration and the files a release moves. check-release-sums, in a push's run: checks each release commit's go.work.sum. select-publication and check-published: the npm release a push's run publishes, and its last word on it."

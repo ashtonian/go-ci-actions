@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { COMMANDS, childEnv, inputsOf, installEnv, parseOutputs, plan } from './step.mjs';
+import { COMMANDS, childEnv, inputsOf, installEnv, main, parseOutputs, plan } from './step.mjs';
 
 const ACTION = fileURLToPath(new URL('action.mjs', import.meta.url));
 const ACTION_YML = fileURLToPath(new URL('action.yml', import.meta.url));
@@ -122,6 +122,11 @@ test("a tool sees what the tools read of the run's description and its network s
   // npm ci alone reads npm's configuration; the runner's cache, when it answers, overrides it.
   assert.deepEqual(installEnv(env, {}), { ...passed, npm_config_registry: 'https://registry.example.com/' });
   assert.deepEqual(installEnv(env, { npm_config_registry: 'http://cache:4873/' }), { ...passed, npm_config_registry: 'http://cache:4873/' });
+});
+
+test('the step refuses a Windows runner before it reads an input', async () => {
+  await assert.rejects(main({}, 'win32'), { message: 'this action runs on Linux and macOS runners, not on Windows; run the job on one of them' });
+  await assert.rejects(main({}, 'linux'), { message: /^command takes release, / });
 });
 
 test('step outputs read back as the tools write them', () => {

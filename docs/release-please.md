@@ -78,6 +78,11 @@ key.
 
 ### The action step
 
+The action runs on Linux and macOS runners, hosted or self-hosted. On Windows
+it fails at once, saying so: npm is a script there that only a shell runs, and
+this repository has no Windows runner to test the tools on. Its CI runs the
+action on Linux.
+
 The composite action runs `actions/setup-node` v7.2.0 with `node-version`
 (default `lts/*`), which puts that Node.js on `PATH` for the later steps of the
 job too; with `node-version` empty it skips the setup and uses the `node` and
@@ -113,9 +118,7 @@ are often set lowercase):
   `TZ` (release-please dates a release's notes in local time); `TMPDIR`,
   `TEMP` and `TMP`, which Node.js takes its temporary directory from; and
   `TERM`, `CI`, `NO_COLOR` and `FORCE_COLOR`, which decide whether output is
-  colored; and on Windows `SYSTEMROOT`, `WINDIR`, `COMSPEC`, `PATHEXT`,
-  `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`, `HOMEDRIVE` and
-  `HOMEPATH`;
+  colored;
 - the network settings of the runner: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`,
   `ALL_PROXY`, `NODE_USE_ENV_PROXY`, and the certificates it is reached
   through, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and git's
@@ -1321,6 +1324,8 @@ and:
   `module.Sort`, `dirhash.Hash1`, and `go.sum` reading and writing
   (`cmd/go/internal/modfetch`). `go-work-sum.test.mjs` holds it to a
   `go.work.sum` the go command wrote.
+- **A Linux or macOS runner.** The action refuses Windows ([The action
+  step](#the-action-step)).
 - **Node.js 22 or later**, release-please's floor (`engines`). The action
   installs `node-version` through `actions/setup-node` v7.2.0, pinned by commit;
   with `node-version` empty it needs `node` and `npm` on `PATH`.
@@ -2806,7 +2811,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   without the action's inputs, the run's credentials or credentials a job sets
   under `GITHUB_`, `RUNNER_` and `GIT_` names; a checkout that keeps its
   credentials refused by each command that installs release-please, before the
-  install, and accepted by one that does not; step outputs read back as the
+  install, and accepted by one that does not; a Windows runner refused; step
+  outputs read back as the
   tools write them; the step running a command and writing its outputs as the
   action's.
 - `config-check.test.mjs`: a workspace that releases a linked group of Go
