@@ -819,8 +819,14 @@ command created the tag. Three commands and the workflow's own jobs do it:
   leaves the release unpublished.
 
 The runs `select-publication` reads are the contract between the action and the
-release workflow, and a workflow that breaks it fails closed: an earlier release
-its runs cannot show published is refused. The release workflow must:
+release workflow. A completed run whose jobs it cannot match counts as not
+publishing, so an earlier release only that run could have published is refused.
+A run still in progress counts as publishing until a job it matches shows
+otherwise, so a workflow that renames those jobs has an earlier release taken
+for published while its run is under way. That run's own `published` job is the
+backstop: `check-published` reads the tags and the registry, no job names, and
+fails the run, naming the dispatch, if it ends without publishing the release.
+The release workflow must:
 
 - be the file `workflow` names, by default the running workflow (from
   `GITHUB_WORKFLOW_REF`), matched by its path `.github/workflows/<file>`, never
