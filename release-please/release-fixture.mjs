@@ -68,6 +68,21 @@ export const pullRequest = (head, { number = PULL_NUMBER, labels = [RELEASE_LABE
   labels: labels.map(name => ({ name })),
 });
 
+// The release workflow's push run on commit, whose ci job passed.
+export const PASSING_RUN = 90;
+export const passingRun = commit => ({
+  workflow: 'release-please.yml',
+  id: PASSING_RUN,
+  name: 'release-please',
+  status: 'completed',
+  conclusion: 'success',
+  event: 'push',
+  head_branch: 'main',
+  head_sha: commit,
+  run_started_at: '2026-01-01T00:00:00Z',
+  jobs: [{ name: 'ci / test', status: 'completed', conclusion: 'success' }],
+});
+
 // scratch builds the workspace, its release-please config and manifest at
 // configFile and manifestFile.
 export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DEFAULT_MANIFEST_FILE } = {}) {
@@ -89,10 +104,12 @@ export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DE
   // returns the answer given instead; refuse, when set, takes each request's
   // URL and {method, body} and returns an answer to give before GitHub acts
   // on the request, or undefined to let it; handles is the order GitHub takes
-  // moves of main and of the release branch in (below); and runs are the
-  // Actions runs the runs API lists, each {workflow (its file), id, status,
-  // event, head_branch}.
-  const github = { variable: undefined, pulls: undefined, status: undefined, rewrite: undefined, refuse: undefined, handles: 'main first', runs: [] };
+  // moves of main and of the release branch in (below); runs are the Actions
+  // runs the runs API lists, each {workflow (its file), id, status, event,
+  // head_branch} with, where a test reads them, head_sha, conclusion,
+  // run_started_at and jobs, the jobs API's answer for it; and mainPasses has
+  // the release workflow's push run on each commit of main pass its ci job.
+  const github = { variable: undefined, pulls: undefined, status: undefined, rewrite: undefined, refuse: undefined, handles: 'main first', runs: [], mainPasses: true };
 
   // The pull requests from the release branch into main, by number, as
   // GitHub keeps them: release PR PULL_NUMBER once releasePullRequest builds
@@ -167,13 +184,19 @@ export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DE
     }
     return { body: pull.labels.map(name => ({ name })) };
   };
+  const runJobs = id => {
+    const jobs = [passingRun(), ...github.runs].find(run => run.id === id)?.jobs ?? [];
+    return { total_count: jobs.length, jobs };
+  };
   // The runs the Actions API lists for workflow, as its query filters them.
   const workflowRuns = (workflow, query) => {
-    const runs = github.runs.filter(run => run.workflow === workflow
+    const passing = github.mainPasses && query.head_sha !== undefined && inMain(query.head_sha) ? [passingRun(query.head_sha)] : [];
+    const runs = [...passing, ...github.runs].filter(run => run.workflow === workflow
+      && (query.head_sha === undefined || run.head_sha === query.head_sha)
       && (query.status === undefined || run.status === query.status)
       && (query.event === undefined || run.event === query.event)
       && (query.branch === undefined || run.head_branch === query.branch))
-      .map(({ workflow: file, ...run }) => ({ ...run, path: `.github/workflows/${file}`, html_url: `https://github.com/${REPOSITORY}/actions/runs/${run.id}` }));
+      .map(({ workflow: file, jobs, ...run }) => ({ ...run, path: `.github/workflows/${file}`, html_url: `https://github.com/${REPOSITORY}/actions/runs/${run.id}` }));
     return { total_count: runs.length, workflow_runs: runs };
   };
 
@@ -212,6 +235,8 @@ export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DE
     if (labelled && (method === 'POST' || method === 'DELETE')) return labelPull(Number(labelled[1]), method, { add: body?.labels, label: labelled[2] && decodeURIComponent(labelled[2]) });
     const runs = new RegExp(`^/repos/${REPOSITORY}/actions/workflows/([^/]+)/runs$`).exec(url.pathname);
     if (runs) return { body: workflowRuns(decodeURIComponent(runs[1]), Object.fromEntries(url.searchParams)) };
+    const jobs = new RegExp(`^/repos/${REPOSITORY}/actions/runs/(\\d+)/jobs$`).exec(url.pathname);
+    if (jobs) return { body: runJobs(Number(jobs[1])) };
     if (url.pathname === `/repos/${REPOSITORY}/pulls`) {
       const query = Object.fromEntries(url.searchParams);
       const owner = REPOSITORY.split('/')[0];

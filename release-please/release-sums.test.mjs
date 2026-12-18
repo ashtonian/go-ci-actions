@@ -8,7 +8,7 @@ import { TagName } from 'release-please/build/src/util/tag-name.js';
 import { Version } from 'release-please/build/src/version.js';
 import { goModSum } from './gomod.mjs';
 import { privateRemote } from './private-remote.mjs';
-import { APP, BY_HAND, CHECK_CLI as CLI, CORE, GITHUB, NO_ACCOUNT, OWNER, RELEASE_BRANCH, RELEASE_PLEASE, RELEASE_PLEASE_IDENTITY, REPOSITORY, TITLE, byClone, byGitHub, env, line, manifest, provider, scratch } from './release-fixture.mjs';
+import { APP, BY_HAND, CHECK_CLI as CLI, CORE, GITHUB, NO_ACCOUNT, OWNER, PASSING_RUN, RELEASE_BRANCH, RELEASE_PLEASE, RELEASE_PLEASE_IDENTITY, REPOSITORY, TITLE, byClone, byGitHub, env, line, manifest, provider, scratch } from './release-fixture.mjs';
 import {
   DEFAULT_RELEASE_PLEASE_AUTHOR, WEB_FLOW, checkReleaseCommit, checkReleasePullRequest, corrections, pushedReleaseCommits, releaseBranchProvenance,
   releaseTag, releasesBetween, requiredSums, standingReleases,
@@ -26,7 +26,8 @@ const check = (fixture, repo, author = DEFAULT_RELEASE_PLEASE_AUTHOR, source = N
   provenance: commits => releaseBranchProvenance(fixture.api, REPOSITORY, commits, author, source),
 });
 const okLine = (head, target) =>
-  `go.work.sum: ${RELEASE_BRANCH} at ${head}, merged into origin/main at ${target}, holds the 1 go.mod checksum its release of 2 modules requires; merge it with --match-head-commit ${head}\n`;
+  `go.work.sum: ${RELEASE_BRANCH} at ${head}, merged into origin/main at ${target}, holds the 1 go.mod checksum its release of 2 modules requires; merge it with --match-head-commit ${head}\n`
+  + `CI passed for the release PR: the ci job of release-please.yml run ${PASSING_RUN} on its base ${target} on main (https://github.com/${REPOSITORY}/actions/runs/${PASSING_RUN})\n`;
 const notBuild = (problem, head, target) =>
   `error: release PR is not release-please's build: ${problem} (${RELEASE_BRANCH} at ${head}, merged into origin/main at ${target}). Rebuild it: push to main, or rerun the release-pr workflow\n`;
 
@@ -49,6 +50,31 @@ test("a current release PR's merge holds the go.work.sum line its release requir
   const built = await prCheck(repo, ['--build-only']);
   assert.equal(built.status, 0, built.stdout + built.stderr);
   assert.equal(built.stdout, `release PR: ${RELEASE_BRANCH} at ${head} is release-please's build on ${git('rev-parse', 'main')}\n`);
+});
+
+// The check passes the build; whether CI passed is release-merge's to refuse,
+// since CI can still be running, or run this check, so here it is reported.
+test('the release PR check reports CI without failing on it', async t => {
+  const { git, github, releasePullRequest, clone, prCheck } = scratch(t);
+  const head = releasePullRequest();
+  const target = git('rev-parse', 'main');
+  const passes = okLine(head, target).split('\n')[0];
+  github.mainPasses = false;
+  github.runs = [{ workflow: 'checks.yml', id: 7, status: 'completed', conclusion: 'failure', event: 'push', head_branch: 'main', head_sha: target, run_started_at: '2026-01-02T00:00:00Z' }];
+  const unread = 'release-merge.mjs merges it only once CI has passed';
+
+  let run = await prCheck(clone());
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, `${passes}\nwarning: no run shows CI passing for the release PR, on its head ${head} or its base ${target} on main: ci.yml ran on neither, nor did the ci job of release-please.yml. ${unread}\n`);
+
+  run = await prCheck(clone(), ['--ci-workflow', 'checks.yml']);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, `${passes}\nwarning: CI failed for the release PR: checks.yml run 7 on its base ${target} on main concluded failure (https://github.com/${REPOSITORY}/actions/runs/7). ${unread}\n`);
+
+  github.rewrite = (url, given) => (url.pathname.includes('/actions/workflows/') ? { status: 403, body: {} } : given);
+  run = await prCheck(clone());
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /\nwarning: whether CI passed for the release PR could not be read \(GET .*: HTTP 403\)\. release-merge\.mjs merges it only once CI has passed\n$/);
 });
 
 // The action's release-pr runs this check from a clone that keeps no

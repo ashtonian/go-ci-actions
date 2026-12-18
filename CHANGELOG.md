@@ -20,6 +20,15 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   tagged at the head is selected, and one tagged before it is refused unless a
   run of the release workflow published it. A `before` the history lacks, as
   after a force push, still fails.
+- **release-please:** `release-merge.mjs` refuses, dry run included, unless CI
+  passed for what it releases: a run of the CI workflow on the release PR's
+  head, else CI on the commit it is built on, where the release workflow's run
+  counts by its CI job alone. Merging tags Go modules before the push's own CI
+  runs, and a published version can't be taken back. A repository whose CI is
+  not a workflow `ci.yml` and a release workflow job `ci` must pass
+  `--ci-workflow` and `--ci-job`, or every merge is refused. `--skip-ci-check`
+  merges without CI. The release PR check reports CI's result and fails nothing
+  on it.
 
 ## v1.15.0
 

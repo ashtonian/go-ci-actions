@@ -52,21 +52,26 @@ export function runPublishes(run, jobs) {
 // is matched by the workflow's path, never its name, which is the run-name.
 // Any HTTP error, timeout or malformed answer throws, and the caller refuses.
 export function actionsRuns({ apiUrl, token, repository, workflow, fetchImpl = fetch, timeoutMs = 30_000 }) {
-  const path = workflowPath(workflow);
   const api = githubApi({ apiUrl, token, fetchImpl, timeoutMs });
-  const list = (endpoint, params, key) => {
-    if (!token) throw new Error('no GITHUB_TOKEN to read the Actions API with');
-    return listAll(api, endpoint, params, key);
-  };
   return async commit => {
-    const endpoint = workflowRunsEndpoint(repository, workflow);
-    const runs = (await list(endpoint, { event: 'push', head_sha: commit }, 'workflow_runs')).filter(run => run.path === path && run.head_sha === commit);
+    if (!token) throw new Error('no GITHUB_TOKEN to read the Actions API with');
+    const runs = await commitRuns(api, repository, workflow, commit, { event: 'push' });
     return Promise.all(runs.map(async run => {
-      const jobs = await list(`repos/${repository}/actions/runs/${run.id}/jobs`, { filter: 'latest' }, 'jobs');
+      const jobs = await runJobs(api, repository, run.id);
       return { id: run.id, url: run.html_url, ...runPublishes(run, jobs) };
     }));
   };
 }
+
+// commitRuns lists the runs of workflow (its file name) on commit, of those
+// params select (the runs API's event), read from GitHub (api,
+// github-api.mjs), and runJobs the jobs of a run's latest attempt.
+export async function commitRuns(api, repository, workflow, commit, params = {}) {
+  const runs = await listAll(api, workflowRunsEndpoint(repository, workflow), { ...params, head_sha: commit }, 'workflow_runs');
+  return runs.filter(run => run.path === workflowPath(workflow) && run.head_sha === commit);
+}
+
+export const runJobs = (api, repository, id) => listAll(api, `repos/${repository}/actions/runs/${id}/jobs`, { filter: 'latest' }, 'jobs');
 
 // Every page of the list endpoint answers under key, read from GitHub (api,
 // github-api.mjs) with params as its query, bounded by the total_count its
