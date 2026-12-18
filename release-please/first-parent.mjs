@@ -2,6 +2,7 @@
 // counts once, as its merge, though its branch commits are conventional too.
 // docs/release-please.md describes each rule.
 import { execFileSync } from 'node:child_process';
+import { fileVersions } from './file-versions.mjs';
 import { withToken } from './git-auth.mjs';
 
 const BREAKING = 'BREAKING CHANGE';
@@ -94,40 +95,15 @@ export function readHistory(repoDir, ref, { configFile } = {}) {
 }
 
 // configVersions returns the release-please config's versions on chain (oldest
-// first) as { sha, config }, sha the first commit to hold each. Two cat-file
-// processes read every chain commit's config blob and then each distinct
-// version once.
+// first) as { sha, config }, sha the first commit to hold each.
 function configVersions(repoDir, chain, configFile) {
-  const catFile = (args, input) => execFileSync('git', ['-C', repoDir, 'cat-file', ...args], { input, maxBuffer: 256 << 20 });
-  const isObject = line => /^[0-9a-f]+$/.test(line);
-  const blobs = catFile(['--batch-check=%(objectname)'], chain.map(sha => `${sha}:${configFile}\n`).join(''))
-    .toString('utf8').split('\n').slice(0, chain.length);
-  const oids = [...new Set(blobs.filter(isObject))];
-  const out = catFile(['--batch'], oids.map(oid => `${oid}\n`).join(''));
-  const textOf = new Map();
-  let at = 0;
-  for (const oid of oids) {
-    // Each object is "<oid> <type> <size>\n<content>\n".
-    const eol = out.indexOf(0x0a, at);
-    const size = Number(out.toString('utf8', at, eol).split(' ')[2]);
-    textOf.set(oid, out.toString('utf8', eol + 1, eol + 1 + size));
-    at = eol + 1 + size + 1;
-  }
-  const versions = [];
-  let previous;
-  for (const [position, oid] of blobs.entries()) {
-    if (!isObject(oid) || oid === previous) continue;
-    previous = oid;
-    const sha = chain[position];
-    let config;
+  return fileVersions(repoDir, chain, configFile).map(({ sha, text }) => {
     try {
-      config = JSON.parse(textOf.get(oid));
+      return { sha, config: JSON.parse(text) };
     } catch (error) {
       throw new Error(`reading ${configFile} at ${sha}: ${error.message}`);
     }
-    versions.push({ sha, config });
-  }
-  return versions;
+  });
 }
 
 // releasePathStarts maps each release path whose files another one held to the

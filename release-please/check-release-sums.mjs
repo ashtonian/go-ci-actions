@@ -10,7 +10,7 @@ import { GITHUB_API_URL, githubApi } from './github-api.mjs';
 import { annotation } from './outputs.mjs';
 import {
   PushOutsideHistory, checkReleaseBranchBuild, checkReleaseCommit, checkReleasePullRequest, heldSums, parsePushed, parseReleaseShas,
-  pushedReleaseCommits, releasePullRequestOptions, releasePullRequestVerdict, releaseTag, sumLines,
+  pushedReleaseCommits, releasePullRequestOptions, releasePullRequestVerdict, releaseTag, standingReleases, sumLines,
 } from './release-sums.mjs';
 import { DEFAULT_MANIFEST_FILE } from './release-files.mjs';
 
@@ -64,13 +64,21 @@ async function main() {
   }
 
   const pushed = args.pushed === undefined ? [] : pushedCommits(args);
+  const createdBranch = args.pushed !== undefined && args.pushed.before === undefined;
+  if (createdBranch) {
+    console.log(`go.work.sum: the push created the branch at ${args.pushed.after}; checking the releases its ${args['manifest-file']} names, each at the commit that made it`);
+  }
+  // A commit named itself is checked whole, whatever the push's history says.
+  const toCheck = new Map(pushed.map(({ commit, paths }) => [commit, paths]));
+  for (const commit of [...args['release-shas'], ...args['release-commit']]) toCheck.set(commit, undefined);
   const results = [];
-  for (const commit of [...pushed, ...args['release-shas'], ...args['release-commit']]) {
-    const result = await checkReleaseCommit(args.checkout, commit, { manifestFile: args['manifest-file'] });
+  for (const [commit, paths] of toCheck) {
+    const result = await checkReleaseCommit(args.checkout, commit, { manifestFile: args['manifest-file'], paths });
     if (!results.some(seen => seen.commit === result.commit)) results.push(result);
   }
   if (results.length === 0) {
-    console.log(`go.work.sum: the push ${args.pushed.before}..${args.pushed.after} changed no version in ${args['manifest-file']}, and release-please tagged no commit; nothing to check`);
+    const brought = createdBranch ? `the history at ${args.pushed.after} has` : `the push ${args.pushed.before}..${args.pushed.after} changed`;
+    console.log(`go.work.sum: ${brought} no version in ${args['manifest-file']}, and release-please tagged no commit; nothing to check`);
   }
   for (const result of results) {
     if (result.releases.length === 0) {
@@ -84,9 +92,13 @@ async function main() {
   }
 }
 
+// pushedCommits lists the commits to check for a push as { commit, paths },
+// paths those whose releases to check there, all when undefined.
 function pushedCommits(args) {
+  const push = { remote: args.remote, manifestFile: args['manifest-file'], ...args.pushed };
   try {
-    return pushedReleaseCommits(args.checkout, { remote: args.remote, manifestFile: args['manifest-file'], ...args.pushed });
+    if (push.before === undefined) return standingReleases(args.checkout, push);
+    return pushedReleaseCommits(args.checkout, push).map(commit => ({ commit }));
   } catch (err) {
     if (err instanceof PushOutsideHistory) throw new Error(`${err.message}; check each release commit with --release-commit`);
     throw err;

@@ -12,6 +12,14 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   module split out of another still lists nothing from before the split. Only a
   path with no release yet can gain entries: set `bootstrap-sha` or
   `last-release-sha` where its first release should stop.
+- **release-please:** `check-release-sums` and `select-publication` take a push
+  that creates the branch. Its all-zero `before` failed both (exit 2), so the
+  release workflow skipped CI on a new repository's first push. They now cover
+  the releases that stand at the push's head: each version the manifest names
+  has its go.mod checksums checked at the commit that released it, the release
+  tagged at the head is selected, and one tagged before it is refused unless a
+  run of the release workflow published it. A `before` the history lacks, as
+  after a force push, still fails.
 
 ## v1.15.0
 

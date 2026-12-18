@@ -633,6 +633,16 @@ manifest against the target branch:
   feature merge that adds a module's manifest entry counts too, and needs no
   line unless a workspace module requires that version.
 
+  A push that creates main has an all-zero `<before>`, and every commit in its
+  history is new to the branch, releases made long ago or in another repository
+  among them. The check then covers the releases that stand at `<after>`: for
+  each path of the manifest there, the commit that gave it the version it still
+  has, checked for the versions that stand. A release since superseded is left
+  out, since nothing built at `<after>` reads its checksum and its commit cannot
+  be changed. A commit in `release-shas` is checked whole, as on any push. The
+  job says so first:
+  `go.work.sum: the push created the branch at <after>; checking the releases its .release-please-manifest.json names, each at the commit that made it`.
+
   A commit releases only the versions whose tag (`<path>/v<version>`,
   `v<version>` for the root path `.`) doesn't already name a commit it descends
   from: a merge that carries in an earlier release, such as a branch's merge of
@@ -808,7 +818,13 @@ command created the tag. Three commands and the workflow's own jobs do it:
     from the Actions API ([Release workflow runs](#release-workflow-runs) has
     the table), and refuses the release when no run publishes it, when the
     commit has no push run, and when the runs cannot be read (no token, an HTTP
-    error, a timeout or a malformed answer), the reason in the refusal.
+    error, a timeout or a malformed answer), the reason in the refusal;
+  - on a push that creates main (an all-zero `before`), the release that stands
+    before its head: the one tagged at the commit that gave `release-path` the
+    version the manifest still names. A run on that commit, from before main was
+    last deleted, may have published it, so it is looked up in the same way and
+    refused when no run is known to have. The releases it superseded are not
+    looked up, and the job's log says so.
 
   A release this run tagged at a commit after the push's head is that push's
   run's to select. Each refusal names the dispatch that publishes the release
@@ -1238,7 +1254,7 @@ combination is refused with the usage, exit status 2:
 | `--pull-request` | flag | off | Check the open release PR's merge into the target branch, both fetched from `--remote`: release-please's build on the target's head, releasing something, and its `go.work.sum` holding the release's lines |
 | `--build-only` | flag | off | With `--pull-request`, check only that the release PR is release-please's build, on any head of the target branch: `release-pr`'s check of the build it made |
 | `--repo` | `owner/name` | `$GITHUB_REPOSITORY` | The repository `--pull-request` asks GitHub's API about; required with `--pull-request` |
-| `--pushed` | `<before>..<after>` | none | Check the release commits a push brought: each commit on `<after>`'s first-parent chain since `<before>` whose manifest differs from its first parent's. Fetches the whole history and the tags into a shallow clone; a `<before>` or `<after>` the history lacks (a force push's) fails |
+| `--pushed` | `<before>..<after>` | none | Check the release commits a push brought: each commit on `<after>`'s first-parent chain since `<before>` whose manifest differs from its first parent's, or, with an all-zero `<before>` (a push that created the branch), each release that stands at `<after>`. Fetches the whole history and the tags into a shallow clone; any other `<before>` or `<after>` the history lacks (a force push's) fails |
 | `--release-shas` | JSON array of commit SHAs, or empty | none | Check the commits release-please tagged: the `release` command's `release-shas` output, empty when it created no release or failed. Only with `--pushed`, the push whose run it is |
 | `--release-commit` | revision, repeatable | none | Check a release commit after tagging: its `go.work.sum` against its own `go.mod` files, the release taken against its first parent, which the clone must have, less the versions tagged on a commit it descends from |
 | `--remote` | remote name | `origin` | The remote `--pull-request` fetches the target branch and the release PR's branch from, as they are now, and a shallow clone's history comes from |
@@ -1271,7 +1287,7 @@ and:
 | Flag or variable | Type | Default | Description |
 |---|---|---|---|
 | `--path` | release path | required | The path whose release the push publishes (`core`); its releases are tagged `<path>/v<semver>`, `v<semver>` for `.` |
-| `--pushed` | `<before>..<after>` | required | The push's range, `github.event.before` and `github.sha`. Fetches the whole history and the tags into a shallow clone; a `<before>` or `<after>` the history lacks (a force push's) fails |
+| `--pushed` | `<before>..<after>` | required | The push's range, `github.event.before` and `github.sha`; an all-zero `<before>` is a push that created the branch. Fetches the whole history and the tags into a shallow clone; any other `<before>` or `<after>` the history lacks (a force push's) fails |
 | `--release-shas` | JSON array of commit SHAs, or empty | none | The commits the run's `release` command tagged. A release of `--path` at one before the push is refused unless a push run of `--workflow` on it publishes it; one after the push's head is left to its own push's run |
 | `--workflow` | workflow file name | required | The workflow whose push runs publish the releases (`release-please.yml`), matched by its path `.github/workflows/<file>`, never its runs' names, and whose dispatch the refusals name |
 | `--repo` | `owner/name` | `$GITHUB_REPOSITORY` | The repository the refusals' dispatches and the Actions API name |
@@ -1761,6 +1777,9 @@ check on the current branch, with a pull request's description.
   `GITHUB_SERVER_URL` with `env`'s `GITHUB_TOKEN`; `keepsCredentials(checkout,
   env)`, whether a clone holds the credentials `actions/checkout` persists,
   throwing when git cannot read its configuration.
+- `file-versions.mjs`: `fileVersions(repoDir, commits, file)`, each version a
+  file has along `commits` (oldest first) as `{sha, text}`, `sha` the first
+  commit to hold it, read by two git processes however long the history.
 - `first-parent.mjs`: `fetchBranchHead(repoDir, remote, branch)` fetches the
   branch, with `GITHUB_TOKEN` when the process has one, and returns its commit. `readHistory(repoDir, ref, {configFile})`
   refuses a shallow clone and returns
@@ -1851,13 +1870,18 @@ check on the current branch, with a pull request's description.
   `releases`, `sums`, `add` and `remove` of a current build;
   `releasePullRequestVerdict(result, {remote, branch, releaseBranch, manifestFile, buildOnly})`,
   `{ok, text}`, the line either check prints; `parsePushed(text)`, a push's
-  `<before>..<after>` as `{before, after}`; `parseReleaseShas(text)`;
+  `<before>..<after>` as `{before, after}`, `before` undefined for a push that
+  created its branch; `parseReleaseShas(text)`;
   `pushedReleaseCommits(repoDir, {remote, before, after, manifestFile})`, the
-  release commits a push brought, oldest first, throwing `PushOutsideHistory`
-  for a `before` or `after` the history lacks; `releaseTag({path, version})`, a
-  release's tag; and `checkReleaseCommit(repoDir, commit, {manifestFile})`,
-  `{commit, releases, carried, sums, add, remove}`, `carried` the versions the
-  manifest changes that are tagged on a commit it descends from.
+  release commits a push to an existing branch brought, oldest first, and
+  `standingReleases(repoDir, {remote, after, manifestFile})`, the releases that
+  stand at the head of a branch a push created, as `{commit, paths}`, oldest
+  first, both throwing `PushOutsideHistory` for a `before` or `after` the
+  history lacks; `releaseTag({path, version})`, a release's tag; and
+  `checkReleaseCommit(repoDir, commit, {manifestFile, paths})`,
+  `{commit, releases, carried, sums, add, remove}` for the releases of `paths`
+  (all unless given), `carried` the versions the manifest changes that are
+  tagged on a commit it descends from.
 - `check-release-sums.mjs`: the checks' command. It exits 0 when the merge or
   commit holds its lines, 1 when the release PR is not release-please's build,
   is built from an earlier head of the target branch or releases nothing, or a
@@ -1909,12 +1933,14 @@ check on the current branch, with a pull request's description.
   release commit the push brought before it and of each pre-release, and of the
   `tagged` commits (the run's `release-shas`) outside the push, the stable
   releases at `before` and its ancestors (`earlier`) and those after (`later`),
-  throwing for a commit tagged twice; `earlierPublication(earlier, runsOf)`,
+  throwing for a commit tagged twice; with `before` undefined, a push that
+  created its branch, `earlier` holds the release that stands before the head
+  and those of `tagged` in its history; `earlierPublication(earlier, runsOf)`,
   each earlier release with `runs`, `runsOf(commit)`'s verdicts, or the `error`
   that lookup threw; `unpublishedEarlier(settled)`, those no run publishes, a
   failed lookup's included;
   `refusal(release, {path, repository, head, workflow})` and
-  `earlierRefusal(settled, {repository, workflow})`, the line saying why a
+  `earlierRefusal(settled, {repository, workflow, createdBranch})`, the line saying why a
   refused release is unpublished and which dispatch publishes it
   (`howToPublish(tag, repository, workflow)`), or for a pre-release that
   publication is stable-only; `isPrerelease(path, tag)`;
@@ -2081,11 +2107,12 @@ Its log says:
 - `core: core/vX.Y.Z, tagged by this run at <sha> before the push, is run <id>'s to publish (<state>)`,
   or `… has no run that publishes it; unpublished fails naming it`, for a
   release the run's `release` command tagged at a commit an earlier push
-  brought;
+  brought, or one that stands in the history a push created main with
+  (`tagged at <sha> before the push's head`);
 - `… after the push's head, is its own push's run's to publish` for a release
   tagged at a commit after the push's head; that push's run selects it.
 
-For a release at a commit an earlier push brought, `sdk-release` reads that
+For such a release, `sdk-release` reads that
 commit's push runs of the workflow and their latest jobs from the Actions API.
 The first of these states that holds of a run decides whether it publishes the
 release:
@@ -2548,6 +2575,11 @@ output.
 - **`core/vX.Y.Z is not published: npm provenance attests a run's own commit, and this push brought <sha> before its head <head>, so no run publishes it. Publish it with gh workflow run …`**
   in an `unpublished` error: two release commits reached main in one push. Run
   the dispatch the line names.
+- **`core/vX.Y.Z is not known to be published: it is tagged at <sha>, in the history this push created the branch with, and …`**
+  in an `unpublished` error: the push created main, and no run on that commit is
+  known to have published the release main's manifest names. If the registry
+  holds the version, nothing is missing and the next push's run doesn't ask
+  again. If it lacks it, run the dispatch the line names.
 - **`core/vX.Y.Z is not published: this run's release-please job tagged it at <sha>, which an earlier push brought, and …`**
   in an `unpublished` error: the rest of the line says why no run on that commit
   publishes it. For `no push run of <workflow> on it publishes it (run <id>: …)`
@@ -2769,6 +2801,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
 - `plugin.mjs`: `FirstParentPlugin`, `FirstParentLinkedVersions`,
   `registerFirstParent`: the plugin release-please builds from the config;
   `runnerPlugins`, the runner's plugin order.
+- `file-versions.mjs`: `fileVersions`: a file's versions along a list of
+  commits, for the config's history and the manifest's.
 - `first-parent.mjs`: `fetchBranchHead`, `readHistory`, `typeRanker`,
   `firstParentCommits`, `revertsWithin`, `commitOverride`: which commits count,
   the type, notes and references a merge takes over, and the warning about a
@@ -2912,7 +2946,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   and an unreachable remote failing closed; release commits merged behind main
   and current; versions a workspace `go.sum` holds; a push's release commits
   from its first-parent chain and from `release-shas`, from a shallow clone too,
-  and a push the history lacks failing closed; a branch's merge of main after a
+  and a push the history lacks failing closed; a push that creates the branch
+  checked for the releases that stand at its head, the repository's first commit
+  among them, and not for those superseded; a branch's merge of main after a
   release releasing nothing; each package's tag as release-please names it; the
   release PR check and a push's check reading a manifest at a path
   `--manifest-file` names; the command's arguments and refusals; the lines
@@ -2927,7 +2963,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   when no run publishes it, it has no run, or its runs cannot be read; the
   command's step outputs from a shallow clone against a fake Actions API, its
   release commits read from the manifest `--manifest-file` names, its
-  argument and history errors, and a run from the tools without their
+  argument and history errors, a push that creates the branch publishing the
+  head's release and refusing the one that stands before it unless a run
+  published it, and a run from the tools without their
   dependencies; the remote's release tags as it has them now; `checkPublished`
   for each `publish` result, a registry holding the version, one that cannot be
   read, a pre-release and a commit tagged twice; a registry below a path, with

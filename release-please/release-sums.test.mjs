@@ -8,10 +8,10 @@ import { TagName } from 'release-please/build/src/util/tag-name.js';
 import { Version } from 'release-please/build/src/version.js';
 import { goModSum } from './gomod.mjs';
 import { privateRemote } from './private-remote.mjs';
-import { APP, BY_HAND, CHECK_CLI as CLI, CORE, GITHUB, NO_ACCOUNT, OWNER, RELEASE_BRANCH, RELEASE_PLEASE, RELEASE_PLEASE_IDENTITY, REPOSITORY, TITLE, byClone, byGitHub, env, line, provider, scratch } from './release-fixture.mjs';
+import { APP, BY_HAND, CHECK_CLI as CLI, CORE, GITHUB, NO_ACCOUNT, OWNER, RELEASE_BRANCH, RELEASE_PLEASE, RELEASE_PLEASE_IDENTITY, REPOSITORY, TITLE, byClone, byGitHub, env, line, manifest, provider, scratch } from './release-fixture.mjs';
 import {
   DEFAULT_RELEASE_PLEASE_AUTHOR, WEB_FLOW, checkReleaseCommit, checkReleasePullRequest, corrections, pushedReleaseCommits, releaseBranchProvenance,
-  releaseTag, releasesBetween, requiredSums,
+  releaseTag, releasesBetween, requiredSums, standingReleases,
 } from './release-sums.mjs';
 import { workspaceFile } from './workspace-fixture.mjs';
 
@@ -488,10 +488,85 @@ test("a push is read from a shallow clone's fetched history, and one the history
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.equal(run.stdout, holds(release));
 
-  const zero = '0'.repeat(40);
-  run = cli(repo, '--pushed', `${zero}..${feature}`, '--release-shas', '');
+  const missing = '1'.repeat(40);
+  run = cli(repo, '--pushed', `${missing}..${feature}`, '--release-shas', '');
   assert.equal(run.status, 2, run.stdout + run.stderr);
-  assert.equal(run.stderr, `check-release-sums failed: the push's before commit ${zero} is not in the history; check each release commit with --release-commit\n`);
+  assert.equal(run.stderr, `check-release-sums failed: the push's before commit ${missing} is not in the history; check each release commit with --release-commit\n`);
+});
+
+// GitHub gives a push that creates its branch an all-zero before.
+const CREATED = '0'.repeat(40);
+const created = after => `go.work.sum: the push created the branch at ${after}; checking the releases its .release-please-manifest.json names, each at the commit that made it\n`;
+
+test('a push that creates the branch is checked at the releases that stand at its head', async t => {
+  const { git, before: root, clone, release, feature, cli } = releasePush(t);
+  for (const repo of [git('rev-parse', '--show-toplevel'), clone('--depth=1')]) {
+    const run = cli(repo, '--pushed', `${CREATED}..${feature}`, '--release-shas', '');
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.stdout, created(feature) + holds(release));
+  }
+
+  // The repository's first commit can hold the manifest already.
+  const run = cli(git('rev-parse', '--show-toplevel'), '--pushed', `${CREATED}..${root}`, '--release-shas', '');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, created(root) + holds(root));
+});
+
+test('a push that creates the branch fails on a release that stands at its head, not on one a later release superseded', async t => {
+  const { git, commit, releasePullRequest, changeCore, CHANGED, cli } = scratch(t);
+  const repo = git('rev-parse', '--show-toplevel');
+  const head = releasePullRequest();
+  changeCore();
+  git('merge', '-q', '--no-ff', '-m', `${TITLE} (#1)`, head);
+  const behind = git('rev-parse', 'HEAD');
+  const feature = commit({ 'core/x.go': 'package core\n' }, 'feat(core): x');
+  let run = cli(repo, '--pushed', `${CREATED}..${feature}`, '--release-shas', '');
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, new RegExp(`^error: go\\.work\\.sum at ${behind} does not hold the go\\.mod checksums its release requires`, 'm'));
+
+  const next = commit({
+    '.release-please-manifest.json': manifest('0.3.0'),
+    'provider/go.mod': provider('0.3.0'),
+    'go.work.sum': line('0.3.0', CHANGED),
+  }, `${TITLE} (#2)`);
+  run = cli(repo, '--pushed', `${CREATED}..${next}`, '--release-shas', '');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, created(next) + holds(next));
+});
+
+test("a path's standing release is the commit that gave it the version it still has", t => {
+  const { git, base, commit } = scratch(t);
+  const repo = git('rev-parse', '--show-toplevel');
+  const at = versions => commit({ '.release-please-manifest.json': `${JSON.stringify(versions)}\n` }, TITLE);
+  at({ core: '0.2.0', provider: '0.1.0' });
+  const core = at({ core: '0.3.0', provider: '0.1.0' });
+  const tools = at({ core: '0.3.0', provider: '0.1.0', tools: '0.1.0' });
+  const after = commit({ 'core/x.go': 'package core\n' }, 'feat(core): x');
+  assert.deepEqual(standingReleases(repo, { after }), [
+    { commit: base, paths: ['provider'] },
+    { commit: core, paths: ['core'] },
+    { commit: tools, paths: ['tools'] },
+  ]);
+});
+
+// One release commit can release a version that still stands beside one a
+// later release superseded.
+test('a push that creates the branch checks a commit for the releases that stand, and one this run tagged whole', async t => {
+  const { git, commit, changeCore, CHANGED, cli } = scratch(t);
+  const repo = git('rev-parse', '--show-toplevel');
+  changeCore();
+  const versions = (core, tools) => `${JSON.stringify({ core, provider: core, tools })}\n`;
+  const both = commit({ '.release-please-manifest.json': versions('0.2.0', '0.1.0'), 'provider/go.mod': provider('0.2.0') }, TITLE);
+  const next = commit({ '.release-please-manifest.json': versions('0.3.0', '0.1.0'), 'provider/go.mod': provider('0.3.0'), 'go.work.sum': line('0.3.0', CHANGED) }, TITLE);
+
+  let run = cli(repo, '--pushed', `${CREATED}..${next}`, '--release-shas', '');
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.stdout, created(next)
+    + `go.work.sum at ${both} holds the 0 go.mod checksums its release of 1 module requires\n${holds(next)}`);
+
+  run = cli(repo, '--pushed', `${CREATED}..${next}`, '--release-shas', JSON.stringify([both]));
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, new RegExp(`^error: go\\.work\\.sum at ${both} does not hold`, 'm'));
 });
 
 // A repository that keeps release-please's files elsewhere names them: the
