@@ -82,9 +82,10 @@ The composite action runs `actions/setup-node` v7.2.0 with `node-version`
 (default `lts/*`), which puts that Node.js on `PATH` for the later steps of the
 job too; with `node-version` empty it skips the setup and uses the `node` and
 `npm` already on `PATH`. Its one step, `action.mjs` (which runs `step.mjs`),
-reads the inputs from its environment, refuses an input the command does not read and an empty one it
-needs, and runs each tool with `node` from the action's directory, its arguments
-passed as an array and never through a shell.
+reads the inputs from its environment, refuses an input without a default that
+the command does not read and an empty one it needs ([Action
+inputs](#action-inputs)), and runs each tool with `node` from the action's
+directory, its arguments passed as an array and never through a shell.
 
 `release`, `release-pr`, `check-commits` and `check-config` load release-please,
 so the step installs it first: `npm ci --ignore-scripts --no-audit --no-fund` in
@@ -880,6 +881,11 @@ annotation titled `release-please` naming the problem:
   `registry` are read only by the commands their descriptions name, and a
   command refuses one of them set to anything but empty:
   `<command> reads no <inputs>; remove it`.
+- `token`, `check-token`, `merged-wait`, `config-file`, `manifest-file` and
+  `npm-registry` are ignored, not refused, by a command that does not read them.
+  Each has a default in `action.yml`, so it is never empty, and a composite
+  action cannot tell a value the workflow set from its default. `path` is read
+  by every command.
 - An input a command needs must not be empty, after the action fills it from the
   run: `token` for `release`, `release-pr` and `select-publication`;
   `check-token` for `release-pr`; `base` and `head` for `check-commits`;
