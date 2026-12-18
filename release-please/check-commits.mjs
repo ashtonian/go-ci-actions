@@ -7,10 +7,11 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { checkPullRequest, pullRequestCommits } from './commit-messages.mjs';
+import { docsUrl } from './docs-link.mjs';
 import { annotation } from './outputs.mjs';
 
 // Where the rules each finding breaks are described.
-const RULES = 'https://github.com/ashtonian/go-ci-actions/blob/main/docs/release-please.md#commit-messages';
+const RULES = docsUrl('commit-messages');
 
 function parseOptions() {
   const { values } = parseArgs({

@@ -266,7 +266,7 @@ test('check-commits fails naming each commit release-please cannot read', t => {
   const failed = run('');
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stdout, new RegExp(`^::error title=Release notes::${bad.slice(0, 7)} fix\\(parse\\)!: read a BLOB .*unexpected token '\\(' at 4:22`, 'm'));
-  assert.match(failed.stdout, /^2 commits in main\.\.feature read as release-please reads them; fix the errors above/m);
+  assert.match(failed.stdout, /^2 commits in main\.\.feature read as release-please reads them; fix the errors above \(https:\/\/github\.com\/ashtonian\/go-ci-actions\/blob\/main\/docs\/release-please\.md#commit-messages\)$/m);
 
   const replaced = run(override('fix(quarry)!: read a BLOB as no decimal\n\nBREAKING CHANGE: a BLOB is NULL.'));
   assert.equal(replaced.status, 0, replaced.stdout);

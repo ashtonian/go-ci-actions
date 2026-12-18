@@ -363,7 +363,10 @@ Commits](https://www.conventionalcommits.org) (`feat(core): …`,
 files it touches; `feat` raises the minor version and `fix` the patch, and a
 breaking change raises the major version, or the minor while a module is at `v0`
 and the config sets `bump-minor-pre-major`. `check-commits` fails a pull request
-that breaks the rules below, and its error annotations link here.
+that breaks the rules below, and its summary links them as the version that ran
+has them: at the ref the workflow pins, which the runner's download directory
+(`_actions/<owner>/<repo>/<ref>`) names, or at `main` from a checkout of this
+repository.
 
 1. **Land each pull request as a merge commit**, main its first parent, with a
    conventional subject that summarizes the whole change, `!` included when
@@ -2795,6 +2798,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   `checkPullRequest`: what release-please loses of a commit message, a pull
   request's commits and its override.
 - `check-commits.mjs`: the `check-commits` command.
+- `docs-link.mjs`: `docsUrl(anchor)`, the link to this document a failure
+  prints, at the ref the workflow pins.
 - `git-auth.mjs`: `withToken`, `keepsCredentials`: the token of a git fetch, and
   the credentials a checkout keeps.
 - `github-api.mjs`: `githubApi`, `HttpError`: GitHub's REST API as the tools use
@@ -2825,6 +2830,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   to change; a root module tagged `v<version>`; a root module in a linked group
   accepted with its `component` and refused without it, naming the fix; the
   command against a checkout, failing naming each finding.
+- `docs-link.test.mjs`: the link at the ref a runner downloaded the action at,
+  and at main from a checkout.
 - `first-parent.test.mjs`: counting, the fallbacks, trailers, overrides (the
   merge's own, a stacked pull request's, and one nothing carries), paths a merge
   doesn't reach, type, breaking, Release-As and reference folding; per-path
