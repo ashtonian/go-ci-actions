@@ -46,7 +46,7 @@ jobs:
         with:
           jobs: |
             {
-              "smoke": ["**/*.cjs", "**/*.py", "**/action.yml", "package.json", "test/**", "fixtures/**"],
+              "smoke": ["**/*.cjs", "**/*.py", "**/action.yml", ".github/dependabot.yml", "package.json", "test/**", "fixtures/**"],
               "verify": ["action.yml", "_identity/**", "_lifecycle/**", "lib/cache.cjs", "lib/manifests.cjs", "lib/policy.cjs", "fixtures/**"],
               "npm-registry": ["npm-registry/**", "lib/policy.cjs"],
               "release-please": ["release-please/**", "lib/policy.cjs"],
