@@ -813,7 +813,7 @@ its runs cannot show published is refused. The release workflow must:
 | `body` | text | `""` | check-commits: the pull request's description, for its BEGIN_COMMIT_OVERRIDE block; empty is the event's. |
 | `pushed` | `<before>..<after>` | `""` | check-release-sums and select-publication: the push's <before>..<after>; empty is the push event's. |
 | `release-shas` | JSON array of commit SHAs, or empty | `""` | check-release-sums and select-publication: the release job's release-shas output, the commits it tagged. |
-| `release-path` | release path | `""` | select-publication and check-published: the release path whose releases publish to npm, as release-please-config.json's packages name it. |
+| `release-path` | release path | `""` | select-publication and check-published: the release path whose releases publish to npm, as release-please-config.json's packages name it: `.` for the root package, whose releases are tagged `v<version>`. |
 | `package` | npm package name | `""` | check-published: the npm package the release publishes. |
 | `commit` | full commit SHA | `""` | check-published: the push's commit; empty is the run's. |
 | `publish-result` | `success`, `failure`, `cancelled` or `skipped` | `""` | check-published: the publish job's result, needs.publish.result. |

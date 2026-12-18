@@ -40,7 +40,7 @@ function scratch(t) {
   const release = (released, { tag = true } = {}) => {
     versions = { ...versions, ...released };
     const sha = commit('chore: release main', { '.release-please-manifest.json': `${JSON.stringify(versions)}\n` });
-    if (tag) for (const [where, version] of Object.entries(released)) git('tag', `${where}/v${version}`, sha);
+    if (tag) for (const [where, version] of Object.entries(released)) git('tag', where === '.' ? `v${version}` : `${where}/v${version}`, sha);
     return sha;
   };
   const base = commit('feat: first', { '.release-please-manifest.json': `${JSON.stringify(versions)}\n` });
@@ -118,6 +118,18 @@ test('releases of other paths, and of paths below it, are not the path\'s', t =>
   git('tag', 'quarry/v1.0.0-rc.1x/y', core);
   assert.deepEqual(publication(work, { path: 'quarry', before: base, after: core }).tag, '');
   assert.deepEqual([...releaseTagsByCommit(work, 'quarry/sdk')], [[core, ['quarry/sdk/v1.0.0']]]);
+});
+
+test("the root package's releases are its v<version> tags, beside every path's, locally and on the remote", t => {
+  const { git, work, base, release, push, clone } = scratch(t);
+  const head = release({ '.': '0.2.0', core: '0.2.0' });
+  git('tag', 'v1.0', head);
+  git('tag', 'v1.0.0-rc.1x/y', head);
+  assert.deepEqual(publication(work, { path: '.', before: base, after: head }), { head, tag: 'v0.2.0', refused: [], ...NONE });
+  assert.deepEqual(publication(work, { path: 'core', before: base, after: head }).tag, 'core/v0.2.0');
+  push();
+  const repo = clone('--depth=1', '--no-tags');
+  assert.deepEqual([...remoteReleaseTags(repo, { path: '.' })], [[head, ['v0.2.0']]]);
 });
 
 test('an annotated tag counts at the commit it names', t => {
