@@ -26,6 +26,10 @@ updates:
       interval: monthly
     cooldown:
       default-days: 7
+    # One pull request for an action pinned in several of the directories.
+    groups:
+      actions:
+        patterns: ["*"]
   # The release-please action's own dependencies, installed from its lockfile.
   - package-ecosystem: npm
     directory: /release-please
