@@ -2213,6 +2213,12 @@ the run with
   (`gh auth status`; `make release-pr-check` passes `gh auth token`'s); a 403 is
   a rate limit or a token without `contents: read`; a 5xx or a timeout is
   GitHub's, so rerun.
+- **`reading <owner>/<repo>'s default branch (--branch names it instead): GET …: HTTP <status>`**
+  from the release PR check or `release-merge` run without `--branch`: the
+  check could not read the repository from GitHub's API, so it refuses. A 404 is
+  a repository name that is wrong (`--repo`, or `GITHUB_REPOSITORY` in a
+  workflow) or a token that cannot see a private repository; a 5xx or a timeout
+  is GitHub's, so rerun. Passing `--branch <branch>` skips the read.
 - **`no open release PR from release-please--branches--main into main`** or
   **`<n> open release PRs …`** from `release-merge`: there is nothing to merge
   yet, or a release PR was reopened beside the one release-please keeps. Check

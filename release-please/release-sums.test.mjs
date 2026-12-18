@@ -232,7 +232,13 @@ test("the release PR check fails closed when GitHub's answers cannot be read", a
   github.status = 500;
   let run = await prCheck(repo, [], { RELEASE_PLEASE_AUTHOR: '' });
   assert.equal(run.status, 2, run.stdout + run.stderr);
+  assert.match(run.stderr, new RegExp(`^check-release-sums failed: reading ${REPOSITORY}'s default branch \\(--branch names it instead\\): GET http://127\\.0\\.0\\.1:\\d+/repos/${REPOSITORY}: HTTP 500\\n$`));
+  github.status = undefined;
+  github.refuse = url => (url.pathname === `/repos/${REPOSITORY}` ? undefined : { status: 500, body: {} });
+  run = await prCheck(repo, [], { RELEASE_PLEASE_AUTHOR: '' });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
   assert.match(run.stderr, new RegExp(`^check-release-sums failed: GET http://127\\.0\\.0\\.1:\\d+/repos/${REPOSITORY}/commits/${head}: HTTP 500\\n$`));
+  github.refuse = undefined;
   // The variable needs a token that can read it.
   github.status = 401;
   run = await prCheck(repo);

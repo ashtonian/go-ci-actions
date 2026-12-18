@@ -293,7 +293,7 @@ export const RELEASE_PLEASE_AUTHOR_VARIABLE = 'RELEASE_PLEASE_AUTHOR';
 export async function releasePullRequestOptions({ api, repository, remote = 'origin', branch, manifestFile = DEFAULT_MANIFEST_FILE, env }) {
   const { BranchName } = await import('release-please/build/src/util/branch-name.js');
   const { account, source } = await releasePleaseAuthor(api, repository, env);
-  const target = branch ?? (await api.get(`repos/${repository}`)).default_branch;
+  const target = branch ?? (await defaultBranch(api, repository));
   return {
     remote,
     branch: target,
@@ -301,6 +301,15 @@ export async function releasePullRequestOptions({ api, repository, remote = 'ori
     releaseBranch: BranchName.ofTargetBranch(target).toString(),
     provenance: commits => releaseBranchProvenance(api, repository, commits, account, source),
   };
+}
+
+async function defaultBranch(api, repository) {
+  try {
+    const repo = await api.get(`repos/${repository}`);
+    return repo.default_branch;
+  } catch (err) {
+    throw new Error(`reading ${repository}'s default branch (--branch names it instead): ${err.message}`);
+  }
 }
 
 // releasePleaseAuthor returns {account, source}: the account release-please's

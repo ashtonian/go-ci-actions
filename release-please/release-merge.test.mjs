@@ -625,12 +625,18 @@ test('the merge fails closed on what it cannot read', async t => {
   let run = await fixture.merge();
   assert.equal(run.status, 2, run.stdout + run.stderr);
   assert.match(run.stderr, /^release-merge failed: reading the RELEASE_PLEASE_AUTHOR repository variable: GET http:\/\/127\.0\.0\.1:\d+\/.+: HTTP 500\n$/);
-  // The variable as a workflow passes it: the release PR's listing fails.
+  // The variable as a workflow passes it: the default branch's read fails.
+  run = await fixture.run(MERGE, ['--checkout', fixture.checkout], { RELEASE_PLEASE_AUTHOR: '' });
+  assert.equal(run.status, 2, run.stdout + run.stderr);
+  assert.match(run.stderr, new RegExp(`^release-merge failed: reading ${REPOSITORY}'s default branch \\(--branch names it instead\\): GET http://127\\.0\\.0\\.1:\\d+/repos/${REPOSITORY}: HTTP 500\n$`));
+  // Then the release PR's listing.
+  fixture.github.status = undefined;
+  fixture.github.refuse = url => (url.pathname === `/repos/${REPOSITORY}` ? undefined : { status: 500, body: {} });
   run = await fixture.run(MERGE, ['--checkout', fixture.checkout], { RELEASE_PLEASE_AUTHOR: '' });
   assert.equal(run.status, 2, run.stdout + run.stderr);
   assert.match(run.stderr, new RegExp(`^release-merge failed: GET http://127\\.0\\.0\\.1:\\d+/repos/${REPOSITORY}/pulls\\?state=open&head=owner%3A${RELEASE_BRANCH}&base=main: HTTP 500\n$`));
+  fixture.github.refuse = undefined;
   // The runs that rebuild the release PR, read just before the push.
-  fixture.github.status = undefined;
   fixture.github.rewrite = (url, answer) => (url.pathname.includes('/actions/workflows/') ? { status: 500, body: {} } : answer);
   const main = fixture.remoteRef('refs/heads/main');
   run = await fixture.merge();
