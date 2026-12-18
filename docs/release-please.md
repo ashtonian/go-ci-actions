@@ -430,6 +430,23 @@ and the strategies back as they were. The commit release-please appends to a
 member it releases only for the group has no sha; first-parent keys the path's
 commits without it.
 
+A member tagged without its component, as a root module tagged `v<version>` is
+(`include-component-in-tag: false`), joins the group by the `component` its
+config sets. release-please gives such a package an empty component
+(`getComponent()` in 17.12.0 and 17.13.0), and its plugin's `preconfigure`
+skips a package without one, so the group would release without it: with a
+fix in the root and a feature below it, the root would release at the next
+patch while the rest of the group took the minor, and a feature below it alone
+would leave the root out. The views
+`FirstParentLinkedVersions` hands the plugin answer the configured `component`
+for such a package; its release keeps release-please's own, so the root's
+section of the release PR is headed `0.33.0`, its notes compare
+`v0.32.0...v0.33.0`, and it is tagged `v0.33.0`. The upstream fix,
+[googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),
+is open and unmerged; the override goes once a release-please release finds
+such a member itself. [A root module in a linked
+group](#a-root-module-in-a-linked-group) shows the configuration.
+
 ## Releasing
 
 ### go.work.sum
@@ -942,7 +959,10 @@ following, naming each finding in an error annotation titled
 - **Each package's tag is its Go module tag**: `<path>/v<version>`, and
   `v<version>` for the root path `.`. Set `include-component-in-tag: true`,
   `tag-separator: "/"`, `include-v-in-tag: true`, and each package's `component`
-  to its path (`include-component-in-tag: false` on the root package).
+  to its path (`include-component-in-tag: false` on the root package, which
+  still sets a `component` when a `linked-versions` group releases it: the group
+  names it by that, as [A root module in a linked
+  group](#a-root-module-in-a-linked-group) shows).
 - **Every package has a version in the manifest**, the version its extra files
   pin. A new module enters the manifest at the version it starts from, or sets
   `initial-version`.
@@ -970,8 +990,11 @@ following, naming each finding in an error annotation titled
 - **The check reads what git tracks**, as release-please reads the branch on
   GitHub: an untracked file is missing, and a symbolic link reads as the path it
   holds, never its target's content.
-- **The members of each `linked-versions` group are at one version** in the
-  manifest, and each has one.
+- **The members of each `linked-versions` group are packages at one version**
+  in the manifest, and each has one. A group names each member by its
+  component, and a package tagged without one (`include-component-in-tag:
+  false`) by the `component` it sets, so a group component that names no
+  package is a finding, which names such a package that sets none.
 - **Each `go.mod` that replaces in-repo modules with their working trees
   requires the repository's modules at least at the versions those trees
   require, now and after a release**, so `go mod tidy` leaves it alone across a
@@ -1043,6 +1066,58 @@ and client modules, its TypeScript SDK's `package.json` and the workspace's
 `require example.com/mono/core v1.2.3 // x-release-please-version`, and
 `go.work` replaces each member's version with its directory,
 `replace example.com/mono/core v1.2.3 => ./core // x-release-please-version`.
+
+#### A root module in a linked group
+
+A repository whose root module `example.com/mono` releases with the modules
+below it, `driver`, `client` and `client/rpc`, at one version: the root is
+tagged `v<version>`, each module below it `<dir>/v<version>`. The root package
+sets `include-component-in-tag: false`, so its tag has no component, and
+`component: "mono"`, the name the group lists it by; without that `component`
+the group cannot find it ([Linked versions](#linked-versions)), and
+`check-config` says so: `the mono group's mono is no package's component: . is
+tagged without a component (include-component-in-tag is false) and sets none,
+so no group can name it; set its component to "mono"`. Its `exclude-paths`
+keeps the modules below it out of its notes, as `client`'s keeps `client/rpc`
+out of its own.
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "go",
+  "include-component-in-tag": true,
+  "include-v-in-tag": true,
+  "tag-separator": "/",
+  "bump-minor-pre-major": true,
+  "separate-pull-requests": false,
+  "always-update": true,
+  "plugins": [
+    "first-parent",
+    {
+      "type": "linked-versions",
+      "groupName": "mono",
+      "components": ["mono", "driver", "client", "client/rpc"],
+      "merge": false
+    },
+    "go-work-sum"
+  ],
+  "packages": {
+    ".": {
+      "include-component-in-tag": false,
+      "component": "mono",
+      "exclude-paths": ["driver", "client"]
+    },
+    "driver": {"component": "driver"},
+    "client": {"component": "client", "exclude-paths": ["client/rpc"]},
+    "client/rpc": {"component": "client/rpc"}
+  }
+}
+```
+
+With every module at `0.32.0`, a fix in the root and a feature in `client`
+release all four at `0.33.0`: the release PR's root section is headed
+`0.33.0` and compares `v0.32.0...v0.33.0`, and the merge is tagged `v0.33.0`,
+`driver/v0.33.0`, `client/v0.33.0` and `client/rpc/v0.33.0`.
 
 ### Tool flags
 
@@ -1653,7 +1728,9 @@ check on the current branch, with a pull request's description.
   `processCommits` call's path from `preconfigure`, refuses differing
   `changelog-sections` and logs each warning once a run;
   `FirstParentLinkedVersions`, the `linked-versions` plugin over first-parent's
-  commits; `registerFirstParent(history)`, which makes the config's
+  commits, its members named by `linkedComponent(strategy, config)`, which
+  gives a package tagged without its component the `component` its config
+  sets; `registerFirstParent(history)`, which makes the config's
   `"first-parent"` build it; and `runnerPlugins(plugins, build, warn)`, which
   orders the config's plugins as the runner runs them, building with
   `build[type]()` and reporting with `warn(type)` a plugin the config does not
@@ -2463,6 +2540,12 @@ work tree, or `git` failed reading it.
 - **`the <group> group's members are at different versions`** or
   **`… have no version in the manifest`**: set every member to the group's
   version in the manifest, in the same pull request that moves their pins.
+- **`the <group> group's <component> is no package's component`**: give the
+  package the group means that `component`, or correct the group's list. A
+  package tagged without a component (`include-component-in-tag: false`, a root
+  module) is a member only by the `component` it sets; the finding names such a
+  package that sets none ([A root module in a linked
+  group](#a-root-module-in-a-linked-group)).
 - **`<go.mod> (now|after a release) requires <module> <v>, below the <w> that <tree>/go.mod requires, the working tree it replaces <module> with`**:
   raise the requirement, mark it `x-release-please-version`, and list the file
   in that module's `extra-files`.
@@ -2655,8 +2738,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   at different versions; a `go.mod` requiring less than the working trees it
   replaces, now and after a release; the release a feature in every package
   gets; configurations the action cannot release from, each refused naming what
-  to change; a root module tagged `v<version>`; the command against a checkout,
-  failing naming each finding.
+  to change; a root module tagged `v<version>`; a root module in a linked group
+  accepted with its `component` and refused without it, naming the fix; the
+  command against a checkout, failing naming each finding.
 - `first-parent.test.mjs`: counting, the fallbacks, trailers, overrides (the
   merge's own, a stacked pull request's, and one nothing carries), paths a merge
   doesn't reach, type, breaking, Release-As and reference folding; per-path
@@ -2685,7 +2769,11 @@ titled `Release notes`, naming a commit (short sha and subject) or
   before, with a module joining the group, and with the whole group released for
   the first time (no release to read, so a module's latest is its manifest
   version); an open release PR whose notes are unchanged rebuilt on the branch
-  (`always-update`).
+  (`always-update`); a root module in a linked group (`root-group-fixture.mjs`)
+  released at the group's version with its section headed by the version
+  alone, its notes comparing `v<version>` tags and its merge tagged
+  `v<version>`, for a fix in the root with a feature below it and for a feature
+  below it alone.
 - `go-work-sum.test.mjs`: a released module's `go.mod` checksum against
   sum.golang.org's; a release PR simulated from the branch it was cut from
   (`testdata/release-0.20.0/before`), its `go.mod` files and `go.work.sum` byte
@@ -2780,6 +2868,10 @@ titled `Release notes`, naming a commit (short sha and subject) or
   clones, the release PR release-please builds, and GitHub's view of each
   commit, of the pull requests from the release branch and of workflow runs, in
   memory and through `fake-api.mjs`.
+- `root-group-fixture.mjs`: the release files of a Go repository whose root
+  module, tagged `v<version>`, releases in one linked group with the modules
+  below it, configured as [A root module in a linked
+  group](#a-root-module-in-a-linked-group) shows.
 - `workspace-fixture.mjs`, `testdata/workspace-ccead9df`: the release files of a
   Go monorepo whose linked group of modules pins each other's versions in
   `go.mod`, Go constants and `go.work`: its config, manifest, `go.work`,

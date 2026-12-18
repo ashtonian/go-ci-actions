@@ -6,6 +6,7 @@ import { Version } from 'release-please/build/src/version.js';
 import { treeGitHub } from './config-check.mjs';
 import { parseGoMod, parseGoWork } from './gomod.mjs';
 import { runnerManifest } from './manifest.mjs';
+import { ROOT_GROUP_CONFIG_FILE, ROOT_GROUP_MANIFEST_FILE, ROOT_GROUP_MODULES, rootGroupFiles } from './root-group-fixture.mjs';
 import { WORKSPACE_FILES, workspaceFile as tree } from './workspace-fixture.mjs';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
@@ -120,3 +121,75 @@ test('an open release PR whose notes are unchanged is rebuilt on the branch', as
 
   assert.deepEqual(github.updated, [{ number: 7, title: 'chore: release main' }]);
 });
+
+// The root-group fixture as main, every package released at its manifest
+// version and commits (newest first) since; merged are the merged pull
+// requests GitHub lists, whose releases release-please tags.
+async function loadRootGroup(commits, merged = []) {
+  const files = rootGroupFiles();
+  const read = path => files[path];
+  let loaded;
+  const github = treeGitHub(read, {
+    tracked: Object.keys(files).sort(),
+    released: JSON.parse(files[ROOT_GROUP_MANIFEST_FILE]),
+    commits,
+    strategies: () => loaded.getStrategiesByPath(),
+  });
+  github.pullRequestIterator = async function* (branch, state) {
+    if (state === 'MERGED') yield* merged;
+  };
+  const warned = [];
+  loaded = await runnerManifest(github, 'main', {
+    configFile: ROOT_GROUP_CONFIG_FILE,
+    manifestFile: ROOT_GROUP_MANIFEST_FILE,
+    history: { mergeOf: new Map(), messageOf: new Map(), branchCommits: new Map() },
+    warn: type => warned.push(type),
+  });
+  assert.deepEqual(warned, [], 'the config names every plugin');
+  return loaded;
+}
+
+// The root module is tagged v<version>, without its component, and joins
+// the group by the component its config sets. A fix in the root alone would
+// release it at 0.32.1; a feature anywhere in the group releases every member
+// at 0.33.0, the root included, and a member with no commit of its own
+// releases with them.
+const rootGroupChanges = [
+  {
+    name: 'a fix in the root and a feature in a module below it',
+    commits: [
+      { sha: 'c'.repeat(40), message: 'feat: a client capability (#3)', files: ['client/capability.go'] },
+      { sha: 'b'.repeat(40), message: 'fix: a root fix (#2)', files: ['bind.go'] },
+    ],
+  },
+  {
+    name: 'a feature in a module below it alone',
+    commits: [{ sha: 'c'.repeat(40), message: 'feat: a client capability (#3)', files: ['client/capability.go'] }],
+  },
+];
+for (const { name, commits } of rootGroupChanges) {
+  test(`a root module in a linked group releases at the group's version, tagged v<version>: ${name}`, async () => {
+    const pullRequests = await (await loadRootGroup(commits)).buildPullRequests();
+    assert.equal(pullRequests.length, 1);
+    const [pr] = pullRequests;
+    const releases = pr.body.releaseData.map(release => `${release.component || '.'} ${release.version}`).sort();
+    assert.deepEqual(releases, ['.', ...ROOT_GROUP_MODULES].map(path => `${path} 0.33.0`).sort());
+    const body = pr.body.toString();
+    assert.match(body, /<summary>0\.33\.0<\/summary>/, 'the root\'s release is headed by its version alone');
+    assert.match(body, /\/compare\/v0\.32\.0\.\.\.v0\.33\.0\)/, 'the root\'s notes compare its v<version> tags');
+
+    const merged = {
+      headBranchName: pr.headRefName,
+      baseBranchName: 'main',
+      number: 4,
+      title: pr.title.toString(),
+      body,
+      labels: ['autorelease: pending'],
+      files: [],
+      sha: 'd'.repeat(40),
+    };
+    const tagged = await (await loadRootGroup([], [merged])).buildReleases();
+    const tags = tagged.map(release => `${release.path} ${release.tag.toString()}`).sort();
+    assert.deepEqual(tags, ['. v0.33.0', ...ROOT_GROUP_MODULES.map(path => `${path} ${path}/v0.33.0`)].sort());
+  });
+}

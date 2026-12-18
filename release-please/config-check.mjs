@@ -14,7 +14,7 @@ import { Version } from 'release-please/build/src/version.js';
 import { GO_WORK_SUM } from './go-work-sum.mjs';
 import { compareSemver, parseGoMod } from './gomod.mjs';
 import { runnerManifest } from './manifest.mjs';
-import { FIRST_PARENT } from './plugin.mjs';
+import { FIRST_PARENT, linkedComponent } from './plugin.mjs';
 import { releaseTag } from './release-sums.mjs';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
@@ -186,12 +186,19 @@ export function checkExtraFile({ dir, path }, text, version) {
 }
 
 // checkLinkedVersions checks that each linked-versions group's members,
-// found by component, are at one version in the manifest: the group releases
-// at one version, which its members' pins hold.
+// found by componentOf(dir), the component the group names a package by
+// (linkedComponent), are packages at one version in the manifest: the group
+// releases at one version, which its members' pins hold. A package tagged
+// without its component that sets none ('') is no group's member.
 export function checkLinkedVersions(config, released, componentOf) {
   const findings = [];
+  const dirs = Object.keys(config.packages ?? {});
+  const unnamed = dirs.filter(dir => !componentOf(dir));
   for (const plugin of (config.plugins ?? []).filter(p => typeof p === 'object' && p.type === 'linked-versions')) {
-    const pathOf = component => Object.keys(config.packages ?? {}).find(dir => componentOf(dir) === component);
+    const pathOf = component => dirs.find(dir => componentOf(dir) === component);
+    const absent = plugin.components.filter(component => pathOf(component) === undefined);
+    for (const component of absent) findings.push(absentMember(plugin.groupName, component, unnamed));
+    if (absent.length > 0) continue;
     const versions = plugin.components.map(component => [component, released[pathOf(component)]]);
     const missing = versions.filter(([, version]) => version === undefined).map(([component]) => component);
     if (missing.length > 0) {
@@ -203,6 +210,18 @@ export function checkLinkedVersions(config, released, componentOf) {
     }
   }
   return findings;
+}
+
+// The finding for a linked group's component that no package is named by.
+// A package tagged without its component (include-component-in-tag false, as
+// a root module tagged v<version> is) joins a group only by the component it
+// sets, so one that sets none is the likely member.
+function absentMember(group, component, unnamed) {
+  const finding = `the ${group} group's ${component} is no package's component`;
+  if (unnamed.length === 0) return finding;
+  const which = unnamed.length === 1 ? `${unnamed[0]} is` : `${unnamed.join(', ')} are`;
+  const fix = unnamed.length === 1 ? `set its component to "${component}"` : `set "component": "${component}" on the one the group means`;
+  return `${finding}: ${which} tagged without a component (include-component-in-tag is false) and ${unnamed.length === 1 ? 'sets' : 'set'} none, so no group can name ${unnamed.length === 1 ? 'it' : 'them'}; ${fix}`;
 }
 
 // checkReplacements checks that a go.mod replacing modules of the
@@ -258,14 +277,20 @@ export async function simulateRelease(read, { configFile, manifestFile, tracked,
   }
   const [pr] = pullRequests;
   const strategies = await manifest.getStrategiesByPath();
+  // A release names its package by the component it is tagged with; a group
+  // names its members by linkedComponent's.
   const pathByComponent = new Map();
-  for (const path of paths) pathByComponent.set(await strategies[path].getComponent() ?? '', path);
+  const pathByMember = new Map();
+  for (const path of paths) {
+    pathByComponent.set(await strategies[path].getComponent() ?? '', path);
+    pathByMember.set(await linkedComponent(strategies[path], manifest.repositoryConfig[path]), path);
+  }
   const releasedNow = new Map(pr.body.releaseData.map(release => [pathByComponent.get(release.component ?? '') ?? release.component, release.version?.toString()]));
   const findings = [];
   const missing = paths.filter(path => !releasedNow.has(path));
   if (missing.length > 0) findings.push(`a feature in every package releases none of ${missing.join(', ')}`);
   for (const plugin of (config.plugins ?? []).filter(p => typeof p === 'object' && p.type === 'linked-versions')) {
-    const versions = new Set(plugin.components.map(component => releasedNow.get(pathByComponent.get(component))));
+    const versions = new Set(plugin.components.map(component => releasedNow.get(pathByMember.get(component))));
     if (versions.size > 1) findings.push(`the ${plugin.groupName} group releases at ${[...versions].join(' and ')}, not one version`);
   }
   const changes = await github.buildChangeSet(mergeUpdates(pr.updates), 'main');
@@ -312,7 +337,7 @@ export async function checkConfig(read, { configFile, manifestFile, tracked }) {
   const strategies = await manifest.getStrategiesByPath();
   const components = new Map();
   for (const path of paths) {
-    components.set(path, await strategies[path].getComponent());
+    components.set(path, await linkedComponent(strategies[path], manifest.repositoryConfig[path]));
     const tag = await strategyTag(strategies[path], Version.parse('1.2.3'));
     const want = releaseTag({ path, version: '1.2.3' });
     if (tag !== want) findings.push(`${configFile} tags ${path}'s releases ${tag}, not ${want}, its Go module tag: set include-component-in-tag, tag-separator "/", include-v-in-tag and component so it does`);

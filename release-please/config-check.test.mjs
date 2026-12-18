@@ -9,6 +9,7 @@ import { setLogger } from 'release-please';
 import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
 import { Generic } from 'release-please/build/src/updaters/generic.js';
 import { checkConfig, checkExtraFile, checkLinkedVersions, checkReplacements, extraFileUpdates, loadManifest, simulateRelease } from './config-check.mjs';
+import { ROOT_GROUP_CONFIG, ROOT_GROUP_MODULES, rootGroupFiles } from './root-group-fixture.mjs';
 import { WORKSPACE_FILES, WORKSPACE_GO_MODS, workspaceFile } from './workspace-fixture.mjs';
 
 setLogger({ debug() {}, info() {}, warn() {}, error() {}, trace() {} });
@@ -185,6 +186,25 @@ test('a root module is tagged v<version>', async () => {
   const tagged = { ...rootConfig, 'include-component-in-tag': true, packages: { '.': { component: 'app' } } };
   assert.deepEqual((await check(path => (path === CONFIG ? json(tagged) : read(path)), tracked)).findings,
     [`${CONFIG} tags .'s releases app-v1.2.3, not v1.2.3, its Go module tag: set include-component-in-tag, tag-separator "/", include-v-in-tag and component so it does`]);
+});
+
+// A root module tagged v<version> joins a linked group by the component its
+// config sets: release-please tags it without one, and a group cannot name a
+// package by an empty component.
+test('a root module tagged v<version> releases in a linked group by the component it sets', async () => {
+  const checkRootGroup = rootGroupConfig => {
+    const tree = rootGroupFiles(rootGroupConfig);
+    return checkConfig(path => tree[path], { ...files, tracked: Object.keys(tree).sort() });
+  };
+  const { findings, counts } = await checkRootGroup(ROOT_GROUP_CONFIG);
+  assert.deepEqual(findings, []);
+  assert.deepEqual(counts, { packages: 1 + ROOT_GROUP_MODULES.length, extraFiles: 0, groups: 1, goMods: 1 + ROOT_GROUP_MODULES.length });
+
+  const { component: _, ...root } = ROOT_GROUP_CONFIG.packages['.'];
+  const unnamed = { ...ROOT_GROUP_CONFIG, packages: { ...ROOT_GROUP_CONFIG.packages, '.': root } };
+  assert.deepEqual((await checkRootGroup(unnamed)).findings, [
+    'the mono group\'s mono is no package\'s component: . is tagged without a component (include-component-in-tag is false) and sets none, so no group can name it; set its component to "mono"',
+  ]);
 });
 
 // The command over a clone of the workspace, as the action runs it.

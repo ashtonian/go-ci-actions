@@ -12,7 +12,11 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   `select-publication`, `check-published`). It installs release-please 17.12.0
   from its own lockfile with `npm ci --ignore-scripts`, and passes each tool
   the token its command needs and an allowlist of the job's environment, so
-  no other secret in the job reaches release-please's dependencies. `check-config` checks a repository's
+  no other secret in the job reaches release-please's dependencies. A root
+  module tagged `v<version>` releases in a linked group by the `component` its
+  config sets, which release-please's own `linked-versions` plugin cannot do
+  ([googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),
+  unmerged). `check-config` checks a repository's
   release-please configuration and the files a release moves before a release
   depends on them. See [docs/release-please.md](docs/release-please.md).
 - **private-references:** a new action that fails when a tracked file names

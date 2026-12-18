@@ -146,14 +146,18 @@ export class FirstParentLinkedVersions extends LinkedVersions {
     this.firstParent = firstParent;
   }
 
-  // linked-versions asks each strategy for its release pull request; each is
-  // handed a view of its strategy whose release reads first-parent's commits,
-  // and a strategy it leaves as it was comes back as itself.
+  // linked-versions asks each strategy for its component and its release
+  // pull request; each is handed a view of its strategy whose component is
+  // the one the group names it by (linkedComponent) and whose release reads
+  // first-parent's commits, and a strategy it leaves as it was comes back as
+  // itself.
   async preconfigure(strategiesByPath, commitsByPath, releasesByPath) {
     const strategyOf = new Map();
     const views = {};
     for (const [path, strategy] of Object.entries(strategiesByPath)) {
+      const config = this.repositoryConfig[path];
       const view = Object.create(strategy, {
+        getComponent: { value: () => linkedComponent(strategy, config) },
         buildReleasePullRequest: {
           value: (commits, ...rest) => strategy.buildReleasePullRequest(this.firstParent.processCommits(commits), ...rest),
         },
@@ -164,6 +168,24 @@ export class FirstParentLinkedVersions extends LinkedVersions {
     const configured = await super.preconfigure(views, commitsByPath, releasesByPath);
     return Object.fromEntries(Object.entries(configured).map(([path, strategy]) => [path, strategyOf.get(strategy) ?? strategy]));
   }
+}
+
+// linkedComponent returns the component a linked-versions group names the
+// package of strategy and config by: its strategy's component, or, for a
+// package tagged without one (include-component-in-tag false, as a root
+// module tagged v<version> is), the component config sets, '' when it sets
+// none. Such a package's getComponent() is '' (release-please 17.12.0 and
+// 17.13.0, strategies/base.js), and linked-versions' preconfigure skips a
+// package whose getComponent() is '', so the group would release without it;
+// its run() already matches the config's component. Upstream's fix,
+// googleapis/release-please#1749, is open and unmerged: drop this override
+// once a release-please release finds such a member itself.
+export async function linkedComponent(strategy, config) {
+  if (strategy.includeComponentInTag) {
+    const component = await strategy.getComponent();
+    return component ?? '';
+  }
+  return config?.component ?? '';
 }
 
 // runnerPlugins orders the config's plugins as the runner runs them:
