@@ -7,6 +7,7 @@ import test from 'node:test';
 import { TagName } from 'release-please/build/src/util/tag-name.js';
 import { Version } from 'release-please/build/src/version.js';
 import { goModSum } from './gomod.mjs';
+import { privateRemote } from './private-remote.mjs';
 import { APP, BY_HAND, CHECK_CLI as CLI, CORE, GITHUB, NO_ACCOUNT, OWNER, RELEASE_BRANCH, RELEASE_PLEASE, RELEASE_PLEASE_IDENTITY, REPOSITORY, TITLE, byClone, byGitHub, env, line, provider, scratch } from './release-fixture.mjs';
 import {
   DEFAULT_RELEASE_PLEASE_AUTHOR, WEB_FLOW, checkReleaseCommit, checkReleasePullRequest, corrections, pushedReleaseCommits, releaseBranchProvenance,
@@ -48,6 +49,24 @@ test("a current release PR's merge holds the go.work.sum line its release requir
   const built = await prCheck(repo, ['--build-only']);
   assert.equal(built.status, 0, built.stdout + built.stderr);
   assert.equal(built.stdout, `release PR: ${RELEASE_BRANCH} at ${head} is release-please's build on ${git('rev-parse', 'main')}\n`);
+});
+
+// The action's release-pr runs this check from a clone that keeps no
+// credentials, so in a private repository the fetches carry the token.
+test('the release PR check fetches a private repository with the token', async t => {
+  const { git, releasePullRequest, clone, prCheck, remote } = scratch(t);
+  const head = releasePullRequest();
+  const { origin, url } = await privateRemote(t, remote, 'token');
+  const repo = clone();
+  execFileSync('git', ['-C', repo, 'remote', 'set-url', 'origin', url]);
+  const serving = { GITHUB_SERVER_URL: origin, GIT_TERMINAL_PROMPT: '0' };
+
+  const run = await prCheck(repo, [], serving);
+  assert.equal(run.stdout, okLine(head, git('rev-parse', 'main')), run.stderr);
+  assert.equal(run.status, 0);
+  const refused = await prCheck(repo, [], { ...serving, GITHUB_TOKEN: 'another' });
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /^check-release-sums failed: fetching main from origin: /);
 });
 
 // release-pr rebuilds the release PR only once the release-please run of

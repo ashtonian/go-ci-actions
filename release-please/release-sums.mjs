@@ -4,6 +4,7 @@
 // the release commit checks run with Node.js and git alone.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { posix } from 'node:path';
+import { withToken } from './git-auth.mjs';
 import { HttpError } from './github-api.mjs';
 import { goModSum, parseGoMod, parseGoWork, readGoSum } from './gomod.mjs';
 import { DEFAULT_MANIFEST_FILE } from './release-files.mjs';
@@ -207,9 +208,10 @@ function fetchBranches(repoDir, remote, branches) {
   });
 }
 
-// fetch runs git fetch with args, its errors as what it could not fetch.
+// fetch runs git fetch with args and the process's GITHUB_TOKEN, when it has
+// one, its errors as what it could not fetch.
 function fetch(repoDir, what, ...args) {
-  const run = spawnSync('git', ['-C', repoDir, 'fetch', '--quiet', '--no-tags', ...args], { encoding: 'utf8' });
+  const run = spawnSync('git', ['-C', repoDir, 'fetch', '--quiet', '--no-tags', ...args], { encoding: 'utf8', env: withToken(process.env) });
   if (run.status === 0) return;
   const detail = `${run.stderr ?? ''}${run.error?.message ?? ''}`.trim();
   throw new Error(`fetching ${what}: ${/couldn't find remote ref/.test(detail) ? 'no such branch' : detail}`);

@@ -121,7 +121,8 @@ are often set lowercase):
   `GIT_SSL_CAINFO` and `GIT_SSL_CAPATH`;
 - of the run's description, what the tools read: `GITHUB_ACTIONS` (whether to
   write annotations), `GITHUB_REPOSITORY`, `GITHUB_API_URL`,
-  `GITHUB_GRAPHQL_URL` and `GITHUB_SHA` (the pushed commit `release` waits for
+  `GITHUB_GRAPHQL_URL`, `GITHUB_SERVER_URL` (the only origin git sends the
+  token to) and `GITHUB_SHA` (the pushed commit `release` waits for
   GitHub to show a release PR merged as). The step reads `GITHUB_EVENT_NAME`,
   `GITHUB_EVENT_PATH`, `GITHUB_BASE_REF`, `GITHUB_WORKFLOW_REF` and
   `RUNNER_TEMP` itself and passes what it takes from them as arguments; each
@@ -140,6 +141,24 @@ and `GIT_*` variable, among them credentials a job sets under those names
 secret the job's `env` holds, such as `NODE_AUTH_TOKEN` or a storage endpoint,
 so release-please's dependency tree sees none of them. A tool that needs
 another variable gets it as an input.
+
+The commands that install release-please also refuse a checkout at `path` that
+keeps the credentials `actions/checkout` persists by default, before they
+install anything: its dependencies run in that checkout, and a token in its git
+configuration is as readable to them as one in their environment. The step
+looks (`git-auth.mjs`) for what checkout v7.0.1 writes, an `includeIf` entry
+naming a `git-credentials-<uuid>.config` under `RUNNER_TEMP`; for the
+`http.<server>/.extraheader` earlier majors write into the clone itself; and
+for the `core.sshCommand` an `ssh-key` sets. So every checkout before the action
+sets `persist-credentials: false`. The git fetches of `release-pr` then
+authenticate with the token the tool was given, in the environment of that one
+git process and for `GITHUB_SERVER_URL`'s origin alone, so a private repository
+needs no kept credentials either; its `origin` must be an HTTPS URL, which
+checkout sets unless it is given an `ssh-key`. `check-release-sums`,
+`select-publication` and `check-published` load nothing of release-please, and
+accept a checkout that keeps its credentials: in a private repository their own
+git reads (a shallow clone's history, the remote's tags) need them. The step
+looks at the checkout at `path` alone, not at others the job made.
 
 The tools write their step outputs to a file of their own under `RUNNER_TEMP`;
 the step writes the command's outputs as the action's, kebab-case, after the
@@ -831,7 +850,7 @@ its runs cannot show published is refused. The release workflow must:
 | Input | Type | Default | Description |
 |---|---|---|---|
 | `command` | `release`, `release-pr`, `check-commits`, `check-config`, `check-release-sums`, `select-publication` or `check-published` | required | release, in a push's run: creates the releases a merged release PR describes. release-pr: opens or updates the release PR, then checks it is release-please's build. check-commits, in a pull request: fails naming each commit whose type, breaking-change notes or issue references the release notes would lose. check-config: checks the configuration and the files a release moves. check-release-sums, in a push's run: checks each release commit's go.work.sum. select-publication and check-published: the npm release a push's run publishes, and its last word on it. |
-| `path` | directory under the workspace | `.` | The checkout's directory under the workspace, as actions/checkout's path. release-pr and check-commits need its whole history (fetch-depth: 0); check-release-sums and select-publication fetch it into a shallow one. |
+| `path` | directory under the workspace | `.` | The checkout's directory under the workspace, as actions/checkout's path. release, release-pr, check-commits and check-config refuse one that keeps its credentials (check it out with persist-credentials: false). release-pr and check-commits need its whole history (fetch-depth: 0); check-release-sums and select-publication fetch it into a shallow one. |
 | `config-file` | path in the checkout | `release-please-config.json` | release-please's configuration, relative to the checkout. |
 | `manifest-file` | path in the checkout | `.release-please-manifest.json` | release-please's manifest of released versions, relative to the checkout. |
 | `token` | GitHub token | `${{ github.token }}` | release and release-pr: the token release-please creates releases, labels and the release PR with (contents and pull-requests write). A release PR opened with the run's GITHUB_TOKEN starts no workflow. select-publication: a token that reads Actions runs (actions: read). |
@@ -1139,7 +1158,10 @@ them itself. Every tool reads `GITHUB_ACTIONS` (`true` writes errors and
 warnings as annotations) and, where it calls GitHub, `GITHUB_API_URL` (default
 `https://api.github.com`; GitHub Enterprise Server's includes `/api/v3`);
 `run.mjs` also reads `GITHUB_GRAPHQL_URL` (default
-`https://api.github.com/graphql`) for release-please's GraphQL queries.
+`https://api.github.com/graphql`) for release-please's GraphQL queries. With a
+`GITHUB_TOKEN`, `run.mjs` and `check-release-sums.mjs --pull-request` fetch from
+a remote at `GITHUB_SERVER_URL` (default `https://github.com`) over HTTPS with
+that token; a remote elsewhere, or over SSH, is read with git's own credentials.
 
 `run.mjs`, the `release` and `release-pr` commands:
 
@@ -1628,9 +1650,12 @@ jobs:
 ```
 
 `check-config` reads the tree, so it belongs in the pull request CI, in any job
-with a checkout at any depth:
+with a checkout at any depth that keeps no credentials:
 
 ```yaml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ashtonian/go-ci-actions/release-please@FULL_COMMIT_SHA
         with:
           command: check-config
@@ -1700,8 +1725,12 @@ check on the current branch, with a pull request's description.
   `npm ci`'s, with npm's configuration; `parseOutputs(text)`, a `GITHUB_OUTPUT` file's `name=value` lines
   and `name<<delimiter` blocks; `main(env)`, which installs, runs the steps in
   order up to the first that fails, and writes the outputs.
+- `git-auth.mjs`: `withToken(env)`, `env` for a git process that reads
+  `GITHUB_SERVER_URL` with `env`'s `GITHUB_TOKEN`; `keepsCredentials(checkout,
+  env)`, whether a clone holds the credentials `actions/checkout` persists,
+  throwing when git cannot read its configuration.
 - `first-parent.mjs`: `fetchBranchHead(repoDir, remote, branch)` fetches the
-  branch and returns its commit. `readHistory(repoDir, ref, {configFile})`
+  branch, with `GITHUB_TOKEN` when the process has one, and returns its commit. `readHistory(repoDir, ref, {configFile})`
   refuses a shallow clone and returns
   `{mergeOf, messageOf, branchCommits, revertedWithin}`: a `Map` from each
   commit a first-parent merge brought in to that merge, each such merge's whole
@@ -2157,9 +2186,15 @@ the run with
   release-please parsed entries from the merge's message, but none from its
   first line, and more than one besides trailers, so the plugin can't tell which
   entry stands for the change. Give future merges a conventional subject.
+- **`the checkout at … keeps the credentials actions/checkout persists, …`**:
+  the job's checkout of `path` ran without `persist-credentials: false`. Set it
+  on that `actions/checkout` step. A later step that pushes or fetches with git
+  gets its own token.
 - **`git fetch` fails** in `release-pr`: the runner fetches the default branch
-  without credentials (`persist-credentials: false`), which works for a public
-  repository. A private one needs the checkout's credentials kept.
+  with `token`, and the build check with `check-token`, so each needs
+  `contents: read` on the repository. `could not read Username` means `origin`
+  isn't at `GITHUB_SERVER_URL`; `Permission denied (publickey)` means checkout
+  was given an `ssh-key`, which makes `origin` an SSH URL: check out without it.
 - **`Unknown plugin type: first-parent`** (or `go-work-sum`): something ran the
   stock release-please, or `release-please-action`, against this config. Run it
   through this action.
@@ -2621,9 +2656,11 @@ titled `Release notes`, naming a commit (short sha and subject) or
   `RUNNER_` or `GIT_` names (`GITHUB_PAT`, `RUNNER_TOKEN`,
   `GIT_CONFIG_PARAMETERS`) and any secret in the job's `env` never reach
   release-please's dependency tree or a tool, even in a job with
-  `id-token: write`. `run.mjs` hands the token to release-please and to its own
-  wait's reads of the pulls API, and never logs it; `github-api.mjs` sends a
-  token only to `GITHUB_API_URL` and never logs it.
+  `id-token: write`. `run.mjs` hands the
+  token to release-please, to its own wait's reads of the pulls API and to its
+  git fetch, and never logs it; `github-api.mjs` sends a token only to
+  `GITHUB_API_URL` and never logs it; `git-auth.mjs` gives one to git for
+  `GITHUB_SERVER_URL`'s origin alone.
 - **Inputs never reach a shell.** The step runs each tool with an argument
   array. The pull request's description reaches `check-commits` through the
   event payload or an environment variable and a file under `RUNNER_TEMP`, never
@@ -2642,7 +2679,11 @@ titled `Release notes`, naming a commit (short sha and subject) or
   the job's token, which `runs.mjs` sends only to `GITHUB_API_URL`. The pull
   request check holds `contents: read` alone. Every checkout keeps no
   credentials (`persist-credentials: false`), and the history read runs `git`
-  against that checkout only.
+  against that checkout only. The commands that install release-please refuse a
+  checkout that keeps them ([The action step](#the-action-step)), since its
+  dependency tree could read a token there that its environment withholds; the
+  fetches of `release-pr` get theirs in the environment of the git process that
+  makes them, never in its arguments or the clone's configuration.
 - **Release PR provenance.** The release PR checks rest on GitHub's signature
   verification of each commit, since GitHub reports the author and committer
   accounts by the emails git recorded, so a commit pushed onto the release PR's
@@ -2734,6 +2775,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   `checkPullRequest`: what release-please loses of a commit message, a pull
   request's commits and its override.
 - `check-commits.mjs`: the `check-commits` command.
+- `git-auth.mjs`: `withToken`, `keepsCredentials`: the token of a git fetch, and
+  the credentials a checkout keeps.
 - `github-api.mjs`: `githubApi`, `HttpError`: GitHub's REST API as the tools use
   it, JSON GET, POST and DELETE with the version header, the token and a
   deadline.
@@ -2746,8 +2789,11 @@ titled `Release notes`, naming a commit (short sha and subject) or
   single token; inputs a command does not read refused, and those it needs
   required; a tool's environment holding only the names the step passes,
   without the action's inputs, the run's credentials or credentials a job sets
-  under `GITHUB_`, `RUNNER_` and `GIT_` names; step outputs read back as the tools write them; the step running
-  a command and writing its outputs as the action's.
+  under `GITHUB_`, `RUNNER_` and `GIT_` names; a checkout that keeps its
+  credentials refused by each command that installs release-please, before the
+  install, and accepted by one that does not; step outputs read back as the
+  tools write them; the step running a command and writing its outputs as the
+  action's.
 - `config-check.test.mjs`: a workspace that releases a linked group of Go
   modules holding every check, and each of its extra files pinning its package's
   version with a release moving only those pins; extra files refused for a pin
@@ -2813,7 +2859,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   identity, beneath a commit of release-please's, edited on GitHub by another
   account, amended, committed by `web-flow` without a verified signature, of
   another message, main merged in) refused by both checks; the author from the
-  environment and the repository variable; GitHub's API failing closed; no
+  environment and the repository variable; a private remote read with the token,
+  and refused with another; GitHub's API failing closed; no
   release branch, a branch with nothing main lacks, a merge releasing nothing
   and an unreachable remote failing closed; release commits merged behind main
   and current; versions a workspace `go.sum` holds; a push's release commits
@@ -2884,11 +2931,17 @@ titled `Release notes`, naming a commit (short sha and subject) or
   shorthands, build metadata and invalid versions; `go.sum` written in the order
   `module.Sort` gives, deduplicated, with the empty-`go.mod` checksum dropped; a
   malformed line refused.
+- `git-auth.test.mjs`: the credentials `actions/checkout` persists found in each
+  form it writes them, one git itself does not follow included, and a clone
+  without them passing; the token's git configuration; `fetchBranchHead` reading
+  a private remote with the token and refused without it.
 - `outputs.test.mjs`: a created release's fields under `release-please-action`'s
   names, `release_shas` naming each tagged commit once, the outputs of no
   release and no pull request, and a multiline value surviving its delimiter.
 - `fake-api.mjs`: the tests' GitHub API and npm registry on a local port,
   recording each request with its method and body.
+- `private-remote.mjs`: the tests' private git remote on a local port, which
+  serves a bare repository to requests that carry its token.
 - `release-fixture.mjs`: the release checks' scratch workspace, with its
   release-please config and manifest at the default paths or at those given,
   its remote and clones, the release PR release-please builds, and GitHub's view of each

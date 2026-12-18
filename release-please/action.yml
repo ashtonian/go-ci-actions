@@ -9,7 +9,7 @@ inputs:
     description: "release, in a push's run: creates the releases a merged release PR describes. release-pr: opens or updates the release PR, then checks it is release-please's build. check-commits, in a pull request: fails naming each commit whose type, breaking-change notes or issue references the release notes would lose. check-config: checks the configuration and the files a release moves. check-release-sums, in a push's run: checks each release commit's go.work.sum. select-publication and check-published: the npm release a push's run publishes, and its last word on it."
     required: true
   path:
-    description: "The checkout's directory under the workspace, as actions/checkout's path. release-pr and check-commits need its whole history (fetch-depth: 0); check-release-sums and select-publication fetch it into a shallow one."
+    description: "The checkout's directory under the workspace, as actions/checkout's path. release, release-pr, check-commits and check-config refuse one that keeps its credentials (check it out with persist-credentials: false). release-pr and check-commits need its whole history (fetch-depth: 0); check-release-sums and select-publication fetch it into a shallow one."
     default: "."
   config-file:
     description: "release-please's configuration, relative to the checkout."

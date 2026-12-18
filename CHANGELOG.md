@@ -13,7 +13,9 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   from its own lockfile with `npm ci --ignore-scripts`, and passes each tool
   the token its command needs and only the variables of the job's environment
   it names exactly, no `GITHUB_*`, `RUNNER_*` or `GIT_*` wildcard among them,
-  so no other secret in the job reaches release-please's dependencies. A root
+  so no other secret in the job reaches release-please's dependencies. The
+  commands that install it refuse a checkout that keeps the credentials
+  `actions/checkout` persists; set `persist-credentials: false`. A root
   module tagged `v<version>` releases in a linked group by the `component` its
   config sets, which release-please's own `linked-versions` plugin cannot do
   ([googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),

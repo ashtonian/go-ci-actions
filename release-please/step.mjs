@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { keepsCredentials } from './git-auth.mjs';
 import { Output } from './outputs.mjs';
 import { PUBLIC_REGISTRY } from './registry.mjs';
 
@@ -38,8 +39,8 @@ export const COMMANDS = {
 // whether to color their output, the runner's proxy and the certificates it
 // is reached through (git's own GIT_SSL_CAINFO and GIT_SSL_CAPATH among
 // them), and of the run's description only what the tools read: GITHUB_ACTIONS
-// (annotations), GITHUB_REPOSITORY, GITHUB_API_URL, GITHUB_GRAPHQL_URL and
-// GITHUB_SHA. Everything else in the job's environment stays with the step:
+// (annotations), GITHUB_REPOSITORY, GITHUB_API_URL, GITHUB_GRAPHQL_URL,
+// GITHUB_SERVER_URL and GITHUB_SHA. Everything else in the job's environment stays with the step:
 // its secrets, the action's inputs, the run's token and the files that change
 // later steps, the run's OIDC and Actions service credentials, and whatever
 // else a job sets under GITHUB_, RUNNER_ or GIT_ (a GITHUB_PAT, RUNNER_TOKEN,
@@ -51,7 +52,7 @@ const PASSED = new RegExp('^(' + [
   'TERM', 'CI', 'NO_COLOR', 'FORCE_COLOR',
   'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'HOMEDRIVE', 'HOMEPATH',
   '(HTTPS?|NO|ALL)_PROXY', 'NODE_USE_ENV_PROXY', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_(FILE|DIR)', 'GIT_SSL_CA(INFO|PATH)',
-  'GITHUB_(ACTIONS|REPOSITORY|API_URL|GRAPHQL_URL|SHA)',
+  'GITHUB_(ACTIONS|REPOSITORY|API_URL|GRAPHQL_URL|SERVER_URL|SHA)',
 ].join('|') + ')$', 'i');
 
 // npm's own configuration, which only the install reads.
@@ -239,7 +240,14 @@ export async function main(env = process.env) {
     return payload;
   };
   const planned = plan(inputs, env, event);
-  if (planned.install) await install(inputs, env);
+  if (planned.install) {
+    // What withholding the job's secrets from release-please's dependency
+    // tree (childEnv) keeps from it, a token in the clone would hand it.
+    if (keepsCredentials(inputs.path, childEnv(env))) {
+      throw new Error(`the checkout at ${inputs.path} keeps the credentials actions/checkout persists, which release-please's dependencies could read; set persist-credentials: false on it`);
+    }
+    await install(inputs, env);
+  }
   const scratch = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), 'release-please-'));
   const gathered = {};
   let status = 0;

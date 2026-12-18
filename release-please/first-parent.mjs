@@ -2,6 +2,7 @@
 // counts once, as its merge, though its branch commits are conventional too.
 // docs/release-please.md describes each rule.
 import { execFileSync } from 'node:child_process';
+import { withToken } from './git-auth.mjs';
 
 const BREAKING = 'BREAKING CHANGE';
 const RELEASE_AS = 'RELEASE AS';
@@ -13,13 +14,16 @@ const DEFAULT_SECTIONS = [
   ...['docs', 'style', 'chore', 'refactor', 'test', 'build', 'ci'].map(type => ({ type, hidden: true })),
 ];
 
-function gitIn(repoDir) {
-  return (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', maxBuffer: 256 << 20 });
+function gitIn(repoDir, env = process.env) {
+  return (...args) => execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', maxBuffer: 256 << 20, env });
 }
 
+// fetchBranchHead fetches branch from remote, with the process's GITHUB_TOKEN
+// when it has one, and returns its commit.
 export function fetchBranchHead(repoDir, remote, branch) {
+  const fetching = gitIn(repoDir, withToken(process.env));
+  fetching('fetch', '--quiet', '--no-tags', remote, `refs/heads/${branch}`);
   const git = gitIn(repoDir);
-  git('fetch', '--quiet', '--no-tags', remote, `refs/heads/${branch}`);
   return git('rev-parse', '--verify', 'FETCH_HEAD^{commit}').trim();
 }
 

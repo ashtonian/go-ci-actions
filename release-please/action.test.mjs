@@ -102,7 +102,7 @@ test('a command refuses inputs it does not read, and runs without those it needs
 test("a tool sees what the tools read of the run's description and its network settings, and none of the job's secrets but the token its command gives it", () => {
   const env = {
     PATH: '/bin', HOME: '/home/runner', LC_ALL: 'C.UTF-8', TZ: 'UTC', https_proxy: 'http://proxy:3128', NODE_EXTRA_CA_CERTS: '/ca.pem', GIT_SSL_CAINFO: '/ca.pem',
-    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', GITHUB_GRAPHQL_URL: 'https://api.github.com/graphql', GITHUB_SHA: 'a'.repeat(40),
+    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', GITHUB_GRAPHQL_URL: 'https://api.github.com/graphql', GITHUB_SERVER_URL: 'https://github.com', GITHUB_SHA: 'a'.repeat(40),
     INPUT_TOKEN: 'secret', GITHUB_TOKEN: 'ambient', GH_TOKEN: 'ambient', NPM_TOKEN: 'npm', NODE_AUTH_TOKEN: 'npm', ARTIFACT_ENDPOINT: 'https://key@store',
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'oidc', ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc', ACTIONS_RUNTIME_TOKEN: 'runtime', ACTIONS_RESULTS_URL: 'https://results',
     GITHUB_ENV: '/tmp/env', GITHUB_PATH: '/tmp/path', GITHUB_STATE: '/tmp/state', GITHUB_OUTPUT: '/tmp/output', GITHUB_STEP_SUMMARY: '/tmp/summary',
@@ -115,7 +115,7 @@ test("a tool sees what the tools read of the run's description and its network s
   };
   const passed = {
     PATH: '/bin', HOME: '/home/runner', LC_ALL: 'C.UTF-8', TZ: 'UTC', https_proxy: 'http://proxy:3128', NODE_EXTRA_CA_CERTS: '/ca.pem', GIT_SSL_CAINFO: '/ca.pem',
-    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', GITHUB_GRAPHQL_URL: 'https://api.github.com/graphql', GITHUB_SHA: 'a'.repeat(40),
+    GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'owner/repo', GITHUB_API_URL: 'https://api.github.com', GITHUB_GRAPHQL_URL: 'https://api.github.com/graphql', GITHUB_SERVER_URL: 'https://github.com', GITHUB_SHA: 'a'.repeat(40),
   };
   assert.deepEqual(childEnv(env), passed);
   assert.deepEqual(childEnv(env, { GITHUB_TOKEN: 'given' }), { ...passed, GITHUB_TOKEN: 'given' });
@@ -132,9 +132,11 @@ test('step outputs read back as the tools write them', () => {
   assert.throws(() => parseOutputs('nothing\n'), /line 1 is neither name=value nor name<<delimiter/);
 });
 
-// The step as a workflow runs it: select-publication needs nothing installed,
-// so it runs from the tools as they are.
-test('the step runs the command and writes its outputs as the action\'s', async t => {
+// released returns a scratch repository whose head is the release commit of
+// core v0.2.0, tagged, its parent as base, and run: the step as a workflow
+// runs it there for a push of head, with inputs and the action's own
+// action.mjs unless script names another path to it.
+function released(t) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'release-please-action-'));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { encoding: 'utf8' }).trim();
@@ -160,6 +162,31 @@ test('the step runs the command and writes its outputs as the action\'s', async 
     const result = spawnSync(process.execPath, [script], { encoding: 'utf8', env });
     return { ...result, outputs: parseOutputs(fs.readFileSync(output, 'utf8')) };
   };
+  return { repo, git, base, head, output, run };
+}
+
+// A token left in the clone would reach release-please's dependencies, so the
+// commands that install it refuse the clone before they install anything. The
+// others load none of it, and read a private repository's tags with it.
+test('a command that installs release-please refuses a checkout that keeps its credentials', t => {
+  const { repo, git, base, head, run } = released(t);
+  git('config', 'http.https://github.com/.extraheader', 'AUTHORIZATION: basic c2VjcmV0');
+  const refusal = `::error title=release-please::the checkout at ${repo} keeps the credentials actions/checkout persists, which release-please's dependencies could read; set persist-credentials: false on it\n`;
+  const given = { release: {}, 'release-pr': {}, 'check-commits': { base, head, body: 'A change.' }, 'check-config': {} };
+  const installing = Object.keys(COMMANDS).filter(command => COMMANDS[command].install);
+  assert.deepEqual(Object.keys(given), installing);
+  for (const command of installing) {
+    const result = run({ command, ...given[command] });
+    assert.deepEqual([result.status, result.stdout], [2, refusal], command);
+  }
+  const result = run({ command: 'select-publication', 'release-path': 'core', pushed: `${base}..${head}` });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+// The step as a workflow runs it: select-publication needs nothing installed,
+// so it runs from the tools as they are.
+test('the step runs the command and writes its outputs as the action\'s', t => {
+  const { base, head, output, run } = released(t);
 
   let result = run({ command: 'select-publication', 'release-path': 'core', pushed: `${base}..${head}` });
   assert.equal(result.status, 0, result.stdout + result.stderr);
