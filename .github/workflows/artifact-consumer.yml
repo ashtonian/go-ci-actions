@@ -39,7 +39,7 @@ jobs:
           path: ${{ runner.temp }}/artifact-contract/in
           retention-days: 1
           if-no-files-found: error
-      - uses: ashtonian/go-ci-actions/download-artifact@07fbac1477e5c6befebba17cb7326daff639ff25 # v1.3.0
+      - uses: ashtonian/go-ci-actions/download-artifact@bce6e33ae161eb86700b850a61f8b0a217caf76c # v1.14.0
         with:
           name: storage-contract
           path: ${{ runner.temp }}/artifact-contract/out
