@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { fakeApi } from './fake-api.mjs';
 import { checkPublished, earlierPublication, earlierRefusal, publication, refusal, releaseTagsByCommit, remoteReleaseTags, unpublishedEarlier } from './publication.mjs';
+import { registryHasVersion } from './registry.mjs';
 import { DEFAULT_MANIFEST_FILE } from './release-files.mjs';
 
 const CLI = fileURLToPath(new URL('select-publication.mjs', import.meta.url));
@@ -394,6 +395,19 @@ test("a push's release is published by its own publish job or on the registry al
   });
   assert.deepEqual(asked, []);
   await assert.rejects(check({ commit: 'd'.repeat(40) }), /is tagged quarry\/v0\.4\.0 and quarry\/v0\.4\.1: a release commit releases one version of quarry$/);
+});
+
+test("a registry below a path keeps its whole path, with or without its trailing slash", async () => {
+  const asked = [];
+  const fetchImpl = async url => {
+    asked.push(url);
+    return new Response(JSON.stringify({ name: '@scope/sdk', version: '0.2.0' }));
+  };
+  for (const registry of ['https://npm.example.com/registry/npm', 'https://npm.example.com/registry/npm/', 'https://npm.example.com']) {
+    assert.equal(await registryHasVersion({ name: '@scope/sdk', version: '0.2.0' }, { registry, fetchImpl }), true);
+  }
+  const document = '%40scope%2Fsdk/0.2.0';
+  assert.deepEqual(asked, [`https://npm.example.com/registry/npm/${document}`, `https://npm.example.com/registry/npm/${document}`, `https://npm.example.com/${document}`]);
 });
 
 test('the published check reads the tags from the remote and the version from the registry', async t => {

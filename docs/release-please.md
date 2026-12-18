@@ -1272,7 +1272,7 @@ and:
 | `--commit` | full commit SHA | required | The push's commit (`$GITHUB_SHA`); the release tagged there is checked |
 | `--publish-result` | `success`, `failure`, `cancelled`, `skipped` or empty | required | The run's `publish` job's result (`needs.publish.result`); `success` passes without asking the registry, and empty reads as a `publish` job that did not run |
 | `--workflow` | workflow file name | required | The workflow whose dispatch the error names |
-| `--registry` | URL | `https://registry.npmjs.org/` | The npm registry the version document is read from. The package path is resolved against it as a URL, so a registry with a path ends in `/` |
+| `--registry` | URL | `https://registry.npmjs.org/` | The npm registry the version document is read from. The package's path is added below it, whether or not it ends in `/` |
 | `--repo` | `owner/name` | `$GITHUB_REPOSITORY` | The repository the dispatch in the error names |
 | `--checkout` | local path | `.` | A clone of the repository, at any depth: the tags come from its remote |
 | `--remote` | remote name | `origin` | The remote whose tags are read, as it has them now |
@@ -2895,7 +2895,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   argument and history errors, and a run from the tools without their
   dependencies; the remote's release tags as it has them now; `checkPublished`
   for each `publish` result, a registry holding the version, one that cannot be
-  read, a pre-release and a commit tagged twice; `check-published.mjs` against a
+  read, a pre-release and a commit tagged twice; a registry below a path, with
+  and without its trailing slash; `check-published.mjs` against a
   scratch remote and a fake registry.
 - `runs.test.mjs`: `runPublishes` for each state under [Release workflow
   runs](#release-workflow-runs); `actionsRuns` against a fake Actions API: the
