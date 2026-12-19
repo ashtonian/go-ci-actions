@@ -97,8 +97,10 @@ and anonymous requests. Native acceptance is required before consumer rollout.
 
 Consumers can call `.github/workflows/artifact-consumer.yml` with their runner
 label to check repository OIDC, endpoint configuration and an exact byte/layout
-round trip without running application suites. Trigger it when artifact workflow
-configuration changes; the shared native contract owns the full isolation tests.
+round trip without running application suites. Dispatch it when onboarding a repository or changing runner access, the endpoint
+or storage policy. Keep the shared native contract on artifact code changes.
+The diagnostic checks out a single released revision for both actions.
+Update its checkout ref when qualifying a new artifact release.
 A called workflow sees only the secrets its caller passes, so pass the endpoint
 explicitly, not with `secrets: inherit`, which would hand it every secret the
 repository holds. The called workflow skips a pull request from a fork, which
@@ -106,6 +108,11 @@ would otherwise run on the caller's self-hosted runner; a required status check
 counts that skipped job as passed:
 
 ```yaml
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
 jobs:
   contract:
     uses: ashtonian/go-ci-actions/.github/workflows/artifact-consumer.yml@<reviewed-commit>
