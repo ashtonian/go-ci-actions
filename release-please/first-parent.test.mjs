@@ -447,83 +447,163 @@ test("readHistory pairs a revert with what it undid on the same merge's branch",
 });
 
 const CONFIG_FILE = 'release-please-config.json';
+const MANIFEST_FILE = '.release-please-manifest.json';
 
-test("readHistory starts a path at the merge that split it out of another, and not one the config's first version names", t => {
+test('readHistory starts a split path at the merge after its holder last released it', t => {
   const { work, git, commitFile, merge } = scratchRepo(t);
-  const before = commitFile('a', 'chore: root');
   const config = packages => JSON.stringify({ packages: Object.fromEntries(packages.map(p => [p, {}])) });
-  const scaffold = commitFile(CONFIG_FILE, config(['quarry']));
-  const other = commitFile('b', 'fix(quarry): unrelated');
+  const before = commitFile(CONFIG_FILE, config(['quarry']));
+  const bootstrap = commitFile(MANIFEST_FILE, JSON.stringify({ quarry: '0.0.0' }));
+  const release = commitFile(MANIFEST_FILE, JSON.stringify({ quarry: '0.1.0' }));
+  git('switch', '-q', '-c', 'change');
+  commitFile('c', 'feat(quarry/client): unreleased');
+  git('switch', '-q', 'main');
+  const unreleased = merge('change', 'feat(quarry/client): unreleased (#8)');
   git('switch', '-q', '-c', 'split');
   const onBranch = commitFile(CONFIG_FILE, config(['quarry', 'quarry/client']));
   git('switch', '-q', 'main');
   const split = merge('split', 'feat(quarry/client)!: its own module (#9)');
-  commitFile(CONFIG_FILE, config(['quarry/client']));
 
-  const { startOf, positionOf } = readHistory(work, 'HEAD', { configFile: CONFIG_FILE });
+  const { startOf, positionOf } = readHistory(work, 'HEAD', { configFile: CONFIG_FILE, manifestFile: MANIFEST_FILE });
 
-  assert.deepEqual(Object.fromEntries(startOf), { 'quarry/client': split }, 'a path keeps its start when the one it left is dropped');
+  assert.deepEqual(Object.fromEntries(startOf), { 'quarry/client': unreleased });
   assert.equal(positionOf.has(onBranch), false, 'only chain commits have a place');
-  assert.deepEqual([before, scaffold, other, split].map(sha => positionOf.get(sha)), [0, 1, 2, 3]);
+  assert.deepEqual([before, bootstrap, release, unreleased, split].map(sha => positionOf.get(sha)), [0, 1, 2, 3, 4]);
   assert.equal(readHistory(work, 'HEAD').startOf.size, 0, 'no config path, no starts');
 });
 
-// Each version of the config is one commit on main; starts names the version
-// each path's changes are its own from, and a path missing there has no start.
+// Each entry is one commit on main: a version of the config, of the manifest,
+// or both, or neither, a change to another file. starts names the entry each
+// path's changes are its own from; a path missing there has no start.
 const pathStarts = [
   {
     name: "a path beside the others' files has no start",
-    versions: [{ packages: { core: {} } }, { packages: { core: {}, tools: {}, 'core-x': {} } }],
+    commits: [{ config: { packages: { core: {} } }, manifest: { core: '0.1.0' } }, { manifest: { core: '0.2.0' } }, { config: { packages: { core: {}, tools: {}, 'core-x': {} } } }],
     starts: {},
   },
   {
     name: 'the root path holds every path below it',
-    versions: [{ packages: { '.': {} } }, { packages: { '.': {}, client: {} } }],
-    starts: { client: 1 },
+    commits: [{ config: { packages: { '.': {} } }, manifest: { '.': '0.1.0' } }, { manifest: { '.': '0.2.0' } }, {}, { config: { packages: { '.': {}, client: {} } } }],
+    starts: { client: 2 },
   },
   {
     name: 'a path the others always excluded has no start',
-    versions: [{ packages: { '.': { 'exclude-paths': ['sdk/'] } } }, { packages: { '.': { 'exclude-paths': ['sdk/'] }, 'sdk/go': {} } }],
+    commits: [
+      { config: { packages: { '.': { 'exclude-paths': ['sdk/'] } } }, manifest: { '.': '0.1.0' } },
+      { manifest: { '.': '0.2.0' } },
+      { config: { packages: { '.': { 'exclude-paths': ['sdk/'] }, 'sdk/go': {} } } },
+    ],
     starts: {},
   },
   {
     name: "the config's own exclude-paths is each package's default",
-    versions: [
-      { 'exclude-paths': ['sdk'], packages: { '.': {}, core: { 'exclude-paths': [] } } },
-      { 'exclude-paths': ['sdk'], packages: { '.': {}, core: {}, sdk: {}, 'core/client': {} } },
+    commits: [
+      { config: { 'exclude-paths': ['sdk'], packages: { '.': {}, core: { 'exclude-paths': [] } } }, manifest: { '.': '0.1.0', core: '0.1.0' } },
+      { manifest: { '.': '0.1.0', core: '0.2.0' } },
+      { config: { 'exclude-paths': ['sdk'], packages: { '.': {}, core: {}, sdk: {}, 'core/client': {} } } },
     ],
-    starts: { 'core/client': 1 },
-  },
-  {
-    name: 'a path excluded before it joined starts where it was excluded',
-    versions: [{ packages: { core: {} } }, { packages: { core: { 'exclude-paths': ['core/client'] } } }, { packages: { core: {}, 'core/client': {} } }],
-    starts: { 'core/client': 1 },
-  },
-  {
-    name: 'a path that left for its parent and came back starts where it came back',
-    versions: [{ packages: { core: {}, 'core/client': {} } }, { packages: { core: {} } }, { packages: { core: {}, 'core/client': {} } }],
     starts: { 'core/client': 2 },
   },
+  {
+    name: 'the longest path holding it releases it, not the root',
+    commits: [
+      { config: { packages: { '.': {}, core: {} } }, manifest: { '.': '0.1.0', core: '0.1.0' } },
+      { manifest: { '.': '0.2.0', core: '0.1.0' } },
+      { config: { packages: { '.': {}, core: {}, 'core/client': {} } } },
+    ],
+    starts: {},
+  },
+  {
+    name: 'a path its holder excluded starts after the release before the exclusion',
+    commits: [
+      { config: { packages: { core: {} } }, manifest: { core: '0.1.0' } },
+      { manifest: { core: '0.2.0' } },
+      {},
+      { config: { packages: { core: { 'exclude-paths': ['core/client'] } } } },
+      { manifest: { core: '0.3.0' } },
+      { config: { packages: { core: {}, 'core/client': {} } } },
+    ],
+    starts: { 'core/client': 2 },
+  },
+  {
+    name: "a parent that never released leaves no start, its manifest's first version included",
+    commits: [{ config: { packages: { a: {} } }, manifest: { a: '0.4.0' } }, {}, { config: { packages: { a: {}, 'a/sub': {} } } }],
+    starts: {},
+  },
+  {
+    name: "a parent's release in the commit that splits the path is not of its files",
+    commits: [
+      { config: { packages: { a: {} } }, manifest: { a: '0.1.0' } },
+      { manifest: { a: '0.2.0' } },
+      {},
+      { config: { packages: { a: {}, 'a/sub': {} } }, manifest: { a: '0.3.0', 'a/sub': '0.0.0' } },
+    ],
+    starts: { 'a/sub': 2 },
+  },
+  {
+    name: 'a path that went back to its parent and came out again starts after its own last release',
+    commits: [
+      { config: { packages: { core: {}, 'core/client': {} } }, manifest: { core: '0.1.0', 'core/client': '0.1.0' } },
+      { manifest: { core: '0.1.0', 'core/client': '0.2.0' } },
+      { config: { packages: { core: {} } } },
+      {},
+      { config: { packages: { core: {}, 'core/client': {} } } },
+    ],
+    starts: { 'core/client': 2 },
+  },
+  {
+    name: 'a path that went back to its parent and came out again starts after the release of its parent there',
+    commits: [
+      { config: { packages: { core: {}, 'core/client': {} } }, manifest: { core: '0.1.0', 'core/client': '0.1.0' } },
+      { config: { packages: { core: {} } } },
+      { manifest: { core: '0.2.0', 'core/client': '0.1.0' } },
+      {},
+      { config: { packages: { core: {}, 'core/client': {} } } },
+    ],
+    starts: { 'core/client': 3 },
+  },
+  {
+    name: 'a path that went back to a parent that never released starts nowhere',
+    commits: [
+      { config: { packages: { core: {}, 'core/client': {} } }, manifest: { core: '0.1.0', 'core/client': '0.1.0' } },
+      { config: { packages: { core: {} } } },
+      {},
+      { config: { packages: { core: {}, 'core/client': {} } } },
+    ],
+    starts: {},
+  },
 ];
-for (const { name, versions, starts } of pathStarts) {
+for (const { name, commits, starts } of pathStarts) {
   test(`readHistory finds where a release path's changes are its own: ${name}`, t => {
-    const { work, commitFile } = scratchRepo(t);
-    commitFile('a', 'chore: root');
-    const shas = versions.map(config => commitFile(CONFIG_FILE, JSON.stringify(config)));
+    const { work, git } = scratchRepo(t);
+    const shas = commits.map(({ config, manifest }, index) => {
+      const files = { [CONFIG_FILE]: config, [MANIFEST_FILE]: manifest, other: config === undefined && manifest === undefined ? String(index) : undefined };
+      for (const [file, content] of Object.entries(files)) {
+        if (content === undefined) continue;
+        fs.writeFileSync(path.join(work, file), typeof content === 'string' ? content : JSON.stringify(content));
+        git('add', file);
+      }
+      git('commit', '-q', '-m', `chore: commit ${index}`);
+      return git('rev-parse', 'HEAD');
+    });
 
-    const { startOf } = readHistory(work, 'HEAD', { configFile: CONFIG_FILE });
+    const { startOf } = readHistory(work, 'HEAD', { configFile: CONFIG_FILE, manifestFile: MANIFEST_FILE });
 
-    const expected = Object.fromEntries(Object.entries(starts).map(([path, version]) => [path, shas[version]]));
+    const expected = Object.fromEntries(Object.entries(starts).map(([dir, at]) => [dir, shas[at]]));
     assert.deepEqual(Object.fromEntries(startOf), expected);
   });
 }
 
-test('readHistory refuses a release-please config that is not JSON, naming the commit', t => {
-  const { work, commitFile } = scratchRepo(t);
-  const broken = commitFile('release-please-config.json', '{ "packages": ');
+for (const file of [CONFIG_FILE, MANIFEST_FILE]) {
+  test(`readHistory refuses a ${file} that is not JSON, naming the commit`, t => {
+    const { work, commitFile } = scratchRepo(t);
+    commitFile(CONFIG_FILE, '{}');
+    commitFile(MANIFEST_FILE, '{}');
+    const broken = commitFile(file, '{ "packages": ');
 
-  assert.throws(() => readHistory(work, 'HEAD', { configFile: 'release-please-config.json' }), new RegExp(`release-please-config.json at ${broken}`));
-});
+    assert.throws(() => readHistory(work, 'HEAD', { configFile: CONFIG_FILE, manifestFile: MANIFEST_FILE }), new RegExp(`${file} at ${broken}`));
+  });
+}
 
 test('readHistory refuses a shallow clone, which would map nothing', t => {
   const { dir, work, gitAt, commitFile } = scratchRepo(t);
