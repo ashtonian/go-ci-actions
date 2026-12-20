@@ -1,3 +1,9 @@
 self-hosted-runner:
   labels:
     - arc-go-ci-actions
+paths:
+  .github/workflows/**/*.yml:
+    ignore:
+      # actionlint v1.7.12 does not know GitHub's $/ reference to the running
+      # workflow's own commit (rhysd/actionlint#732).
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'

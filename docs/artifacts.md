@@ -97,8 +97,11 @@ and anonymous requests. Native acceptance is required before consumer rollout.
 
 Consumers can call `.github/workflows/artifact-consumer.yml` with their runner
 label to check repository OIDC, endpoint configuration and an exact byte/layout
-round trip without running application suites. Trigger it when artifact workflow
-configuration changes; the shared native contract owns the full isolation tests.
+round trip without running application suites. Dispatch it when onboarding a
+repository or changing runner access, the endpoint or storage policy; the
+shared native contract runs on artifact code changes. The diagnostic runs the
+upload and download actions of the commit the caller pins it at, so moving that
+one pin qualifies a new artifact release.
 A called workflow sees only the secrets its caller passes, so pass the endpoint
 explicitly, not with `secrets: inherit`, which would hand it every secret the
 repository holds. The called workflow skips a pull request from a fork, which
@@ -106,6 +109,11 @@ would otherwise run on the caller's self-hosted runner; a required status check
 counts that skipped job as passed:
 
 ```yaml
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
 jobs:
   contract:
     uses: ashtonian/go-ci-actions/.github/workflows/artifact-consumer.yml@<reviewed-commit>
@@ -179,8 +187,8 @@ Set `DOCKER_BUILD_RECORD_UPLOAD: "false"` in workflows using
 `docker/build-push-action` to stop its implicit GitHub artifact upload. After each
 build step, call `build-record` with `metadata: ${{ steps.build.outputs.metadata }}`
 and `if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')`.
-It exports that exact reference with Buildx, then uploads through the same artifact
-client. Image publication, attestations, build caches and Docker job summaries are
+It exports that exact reference with Buildx, then uploads it with the
+`upload-artifact` action of its own commit. Image publication, attestations, build caches and Docker job summaries are
 unchanged. Use the shared `download-artifact` action to retrieve the `.dockerbuild`
 file for import into Docker Desktop.
 

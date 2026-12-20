@@ -33,13 +33,15 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/artifact-contract/in/nested"
           printf '%s/%s/%s\n' "$GITHUB_REPOSITORY_ID" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/artifact-contract/in/nested/identity.txt"
-      - uses: ashtonian/go-ci-actions/upload-artifact@07fbac1477e5c6befebba17cb7326daff639ff25 # v1.3.0
+      # $/ is this workflow's own commit, the one the caller pinned, so that
+      # pin alone picks the actions tested.
+      - uses: $/upload-artifact
         with:
           name: storage-contract
           path: ${{ runner.temp }}/artifact-contract/in
           retention-days: 1
           if-no-files-found: error
-      - uses: ashtonian/go-ci-actions/download-artifact@07fbac1477e5c6befebba17cb7326daff639ff25 # v1.3.0
+      - uses: $/download-artifact
         with:
           name: storage-contract
           path: ${{ runner.temp }}/artifact-contract/out
