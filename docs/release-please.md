@@ -269,22 +269,35 @@ gathered for that path and:
   message ([Commit messages](#commit-messages)), give new merges their header on
   their first line;
 - keeps a commit newer than the history it read, which it cannot place;
-- drops the commits from before a release path split off another. A module split
-  out of another, as `core/client` out of `core`, lists the merge that split it
-  and what came after; the changes before it were for the path that held its
-  files then to release. The runner reads where each path split off from the
-  config's history on the target branch's first-parent chain (`config-file`):
-  the last commit that took the path's files from another, by naming the path or
-  by excluding it (`exclude-paths`). Another held them while it was the root
-  path or a directory above, did not exclude them, and the config did not name
-  the path itself. A path no other held has no such commit and keeps
-  everything: each path of the config's first version, whose earlier changes no
-  release has listed, and a module added later beside the others. Its first
-  release goes back as far as release-please reads, so a repository that adopts
-  the config after its modules have released sets where that ends
-  ([release-please configuration](#release-please-configuration)). Paths with
-  the same commits keep what the earliest of their starts keeps, and all of them
-  when one has no start.
+- drops the commits that a release path's files shipped in while another path
+  held them. A module split out of another, as `core/client` out of `core`,
+  lists what changed below it since `core` last released, the merge that split
+  it included; the changes up to that release are in `core`'s notes.
+  release-please lists every change under the config the release reads, so
+  without this the split module would list them again, and `core`, which no
+  longer holds the files, would not list the ones it never released.
+
+  The runner reads this from the config's and the manifest's history on the
+  target branch's first-parent chain (`config-file`, `manifest-file`). Another
+  path holds a path's files while the config does not name the path, as
+  release-please splits a commit: the longest other path the path lies in,
+  unless that one excludes it (`exclude-paths`), or the root path when no other
+  contains it, unless the root excludes it. A release is a commit that changes
+  the version the manifest gives the holder or the path itself; a manifest's
+  first version of a path is where it starts, not a release. At the last commit
+  that took the files back from their holder, by naming the path or by the
+  holder excluding it, the path starts after the last release of its files
+  before that commit, its own or its holder's. A release in that same commit is
+  of the holder without the path's files.
+
+  A path without such a release keeps everything: one whose holder never
+  released, one no other held, as each path of the config's first version, and
+  a module added later beside the others. Its first release goes back as far as
+  release-please reads, so a repository that adopts the config after its
+  modules have released sets where that ends ([release-please
+  configuration](#release-please-configuration)). Paths with the same commits
+  keep what the earliest of their starts keeps, and all of them when one has no
+  start.
 
 `processCommits` is not told which path it is handling. release-please calls the
 plugin's `preconfigure` hook first, with each path's commits, and then hands
@@ -1269,7 +1282,7 @@ that token; a remote elsewhere, or over SSH, is read with git's own credentials.
 | `GITHUB_OUTPUT` (env) | path | set by the action | Step output file; required unless `--dry-run` |
 | `--repo` | `owner/name` | `$GITHUB_REPOSITORY` | Repository to release |
 | `--config-file` | path in the repository | `release-please-config.json` | release-please config, read from the default branch on GitHub; the plugin also reads its history in the clone, for where each release path starts |
-| `--manifest-file` | path in the repository | `.release-please-manifest.json` | Released versions, read from the default branch on GitHub |
+| `--manifest-file` | path in the repository | `.release-please-manifest.json` | Released versions, read from the default branch on GitHub; the plugin also reads its history in the clone, for the releases a split path starts after |
 | `--checkout` | local path | `.` | A clone of the repository. Building the release PR needs its full history (`fetch-depth: 0`): the runner fetches the default branch into it and reads the history there |
 | `--remote` | remote name | `origin` | The clone's remote for the repository; the default branch is fetched from it as GitHub has it when the run starts |
 | `--skip-github-release` | flag | off | Don't create releases: the `release-pr` command |
@@ -1844,15 +1857,16 @@ check on the current branch, with a pull request's description.
   file has along `commits` (oldest first) as `{sha, text}`, `sha` the first
   commit to hold it, read by two git processes however long the history.
 - `first-parent.mjs`: `fetchBranchHead(repoDir, remote, branch)` fetches the
-  branch, with `GITHUB_TOKEN` when the process has one, and returns its commit. `readHistory(repoDir, ref, {configFile})`
+  branch, with `GITHUB_TOKEN` when the process has one, and returns its commit. `readHistory(repoDir, ref, {configFile, manifestFile})`
   refuses a shallow clone and returns
   `{mergeOf, messageOf, branchCommits, revertedWithin}`: a `Map` from each
   commit a first-parent merge brought in to that merge, each such merge's whole
   message, each such non-merge commit's message and changed files (a rename's
   old and new paths both), and the commits a revert on the same merge's branch
   undid, with the reverts; from `configFile`'s history it also returns
-  `positionOf`, each first-parent commit's place, and `startOf`, the commit at
-  which each release path split off another. `typeRanker(sections)` ranks commit types by
+  `positionOf`, each first-parent commit's place, and `startOf`, the commit
+  after the last release of each split path's files, read with `manifestFile`'s
+  history (default `.release-please-manifest.json`). `typeRanker(sections)` ranks commit types by
   `changelog-sections`.
   `firstParentCommits(commits, history, {headerOf, rank, complete, branches, warn})`
   filters one path's release-please `ConventionalCommit`s as [First-parent
@@ -2987,8 +3001,11 @@ titled `Release notes`, naming a commit (short sha and subject) or
   release-please cannot read, and none under the merge's own override;
   `readHistory` on scratch repositories (a sync merge, a branch cut from
   another, a wrapped subject, branch commits' files, and where each release path
-  split off another: at a merge, from the root path, where the other excluded
-  it, and after it came back, with no start for a path no other held);
+  starts: after its holder's last release, the longest holder's rather than the
+  root's, where the holder excluded it, after a release of its own or its
+  holder's when it went back and came out again, a release in the splitting
+  commit not counted, and no start for a path whose holder never released or
+  that no other held);
   `fetchBranchHead` against a bare remote.
 - `plugin.test.mjs`: the runner's plugin order and the plugins it adds; the
   config's `first-parent` built through release-please's factory;
@@ -3010,7 +3027,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   the first time (no release to read, so a module's latest is its manifest
   version); an open release PR whose notes are unchanged rebuilt on the branch
   (`always-update`); a first release listing the changes a repository's history
-  holds from before its config; a root module in a linked group (`root-group-fixture.mjs`)
+  holds from before its config; a module split out listing the changes below
+  it that its parent had not released (#45); a root module in a linked group (`root-group-fixture.mjs`)
   released at the group's version with its section headed by the version
   alone, its notes comparing `v<version>` tags and its merge tagged
   `v<version>`, for a fix in the root with a feature below it and for a feature
