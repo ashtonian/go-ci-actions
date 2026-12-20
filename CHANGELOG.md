@@ -3,6 +3,28 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.17.0
+
+- **scope, acceptance:** `history-jobs` names the history workflow's job IDs
+  whose jobs decide whether its run is green. A completed run is then green
+  when, in its latest attempt, every job each ID shows (`name`,
+  `name (variant)`, `name / job`) succeeded or was skipped and at least one
+  succeeded, whatever its other jobs did. A release pipeline that calls CI
+  beside tagging and publishing jobs stays a base when publishing fails behind
+  a green CI. Each run judged adds one jobs listing; an ID the workflow does
+  not define fails the step. Empty keeps the run's conclusion.
+- **release-please:** a module split out of another lists the changes below it
+  since its parent last released, the merge that split it included. It listed
+  only the merge and what followed, so a change made after the parent's last
+  release appeared in no release. `first-parent` now reads the manifest's
+  history (`--manifest-file`) as well as the config's, and the parent is the
+  package release-please gives the files to: the longest one holding them.
+- **build-record, artifact-consumer:** run the `upload-artifact` and
+  `download-artifact` actions of their own commit (`$/`), so the commit a
+  caller pins is the one tested. They ran v1.3.0's.
+- **already-passed:** pages a run's jobs listing past 100 jobs.
+- **setup:** actions/setup-go 7.1.0.
+
 ## v1.16.0
 
 - **release-please:** a release path whose files no other release path held
