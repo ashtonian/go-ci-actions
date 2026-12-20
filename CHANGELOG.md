@@ -3,6 +3,33 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.16.0
+
+- **release-please:** a release path whose files no other release path held
+  lists its changes from before the config named it, as far back as
+  release-please reads. A repository whose history is older than its
+  release-please configuration lost those entries from its first release. A
+  module split out of another still lists nothing from before the split. Only a
+  path with no release yet can gain entries: set `bootstrap-sha` or
+  `last-release-sha` where its first release should stop.
+- **release-please:** `check-release-sums` and `select-publication` take a push
+  that creates the branch. Its all-zero `before` failed both (exit 2), so the
+  release workflow skipped CI on a new repository's first push. They now cover
+  the releases that stand at the push's head: each version the manifest names
+  has its go.mod checksums checked at the commit that released it, the release
+  tagged at the head is selected, and one tagged before it is refused unless a
+  run of the release workflow published it. A `before` the history lacks, as
+  after a force push, still fails.
+- **release-please:** `release-merge.mjs` refuses, dry run included, unless CI
+  passed for what it releases: a run of the CI workflow on the release PR's
+  head, else CI on the commit it is built on, where the release workflow's run
+  counts by its CI job alone. Merging tags Go modules before the push's own CI
+  runs, and a published version can't be taken back. A repository whose CI is
+  not a workflow `ci.yml` and a release workflow job `ci` must pass
+  `--ci-workflow` and `--ci-job`, or every merge is refused. `--skip-ci-check`
+  merges without CI. The release PR check reports CI's result and fails nothing
+  on it.
+
 ## v1.15.0
 
 - **release-please:** a new action that runs release-please with first-parent

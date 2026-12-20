@@ -7,7 +7,7 @@
 // So is one the run's release-please job tagged at a commit an earlier push
 // brought, once no run on that commit publishes it (runs.mjs).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { pushedReleaseCommits, releaseTag } from './release-sums.mjs';
+import { pushedReleaseCommits, releaseTag, standingReleases } from './release-sums.mjs';
 
 // A release-please version: semver, as release-please's Version parses it.
 const VERSION = String.raw`\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?`;
@@ -89,15 +89,24 @@ function releaseAt(tags, path, commit) {
 // push, whose own push's run is to come. The clone needs the push's history
 // and the tags release-please created; a shallow one fetches both
 // (pushedReleaseCommits).
+//
+// A push that created its branch (before undefined) brought the whole
+// history, and an earlier branch, or another repository's, may have published
+// its releases. Of them, the one that stands at after is earlier's, and so is
+// any the run tagged; those it superseded are nobody's.
 export function publication(repoDir, { path, remote = 'origin', before, after, tagged = [], manifestFile }) {
-  const commits = pushedReleaseCommits(repoDir, { remote, before, after, manifestFile });
+  const createdBranch = before === undefined;
+  const commits = createdBranch ? [] : pushedReleaseCommits(repoDir, { remote, before, after, manifestFile });
+  const standing = createdBranch ? standingReleases(repoDir, { remote, after, manifestFile }).find(({ paths }) => paths.includes(path))?.commit : undefined;
   const head = gitIn(repoDir)('rev-parse', '--verify', `${after}^{commit}`).trim();
   const tags = releaseTagsByCommit(repoDir, path);
   const released = commit => releaseAt(tags, path, commit);
   const stable = release => !isPrerelease(path, release.tag);
   const atHead = released(head);
-  const outside = [...new Set(tagged)].filter(commit => commit !== head && !commits.includes(commit)).flatMap(released);
-  const beforePush = outside.filter(release => isAncestor(repoDir, release.commit, before));
+  const candidates = standing === undefined ? tagged : [standing, ...tagged];
+  const outside = [...new Set(candidates)].filter(commit => commit !== head && !commits.includes(commit)).flatMap(released);
+  const inEarlierHistory = release => isAncestor(repoDir, release.commit, before ?? head);
+  const beforePush = outside.filter(inEarlierHistory);
   return {
     head,
     tag: atHead.filter(stable)[0]?.tag ?? '',
@@ -107,7 +116,7 @@ export function publication(repoDir, { path, remote = 'origin', before, after, t
       ...beforePush.filter(release => !stable(release)),
     ],
     earlier: beforePush.filter(stable),
-    later: outside.filter(release => !isAncestor(repoDir, release.commit, before)),
+    later: outside.filter(release => !inEarlierHistory(release)),
   };
 }
 
@@ -135,7 +144,8 @@ export const WORKFLOW_FILE = /^[\w.-]+\.ya?ml$/;
 // How a refused release is published: a dispatch of the release workflow at
 // the tag, whose run's commit is the release's. The workflow takes the
 // dispatch inputs tag and publish (docs/release-please.md, "Publication").
-export const howToPublish = (tag, repository, workflow) => `Publish it with gh workflow run ${workflow} -R ${repository} --ref ${tag} -f tag=${tag} -f publish=true, `
+export const howToPublish = (tag, repository, workflow) => `Publish it with ${publishDispatch(tag, repository, workflow)}`;
+const publishDispatch = (tag, repository, workflow) => `gh workflow run ${workflow} -R ${repository} --ref ${tag} -f tag=${tag} -f publish=true, `
   + 'which publishes it from its tag';
 
 // refusal says why a refused release is not published and how to publish it;
@@ -148,11 +158,16 @@ export function refusal({ tag, commit }, { path, repository, head, workflow }) {
 }
 
 // earlierRefusal says why an earlier release no run publishes is refused, from
-// earlierPublication's account of its commit's runs of workflow.
-export function earlierRefusal({ tag, commit, runs, error }, { repository, workflow }) {
+// earlierPublication's account of its commit's runs of workflow. In the
+// history of a branch the push created (createdBranch), it may have been
+// published by a run GitHub no longer has, or never had here.
+export function earlierRefusal({ tag, commit, runs, error }, { repository, workflow, createdBranch = false }) {
   const reason = error ? `its runs of ${workflow} could not be read (${error.message}), so none is known to publish it`
     : runs.length === 0 ? `it has no push run of ${workflow}`
       : `no push run of ${workflow} on it publishes it (${runs.map(run => `run ${run.id}: ${run.state}`).join('; ')})`;
+  if (createdBranch) {
+    return `${tag} is not known to be published: it is tagged at ${commit}, in the history this push created the branch with, and ${reason}. If the registry lacks it, publish it with ${publishDispatch(tag, repository, workflow)}`;
+  }
   return `${tag} is not published: this run's release-please job tagged it at ${commit}, which an earlier push brought, and ${reason}. ${howToPublish(tag, repository, workflow)}`;
 }
 

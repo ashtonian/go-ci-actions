@@ -4,6 +4,7 @@
 // the release commit checks run with Node.js and git alone.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { posix } from 'node:path';
+import { fileVersions } from './file-versions.mjs';
 import { withToken } from './git-auth.mjs';
 import { HttpError } from './github-api.mjs';
 import { goModSum, parseGoMod, parseGoWork, readGoSum } from './gomod.mjs';
@@ -158,15 +159,17 @@ export function treeReader(repoDir, treeish) {
 }
 
 // The go.work.sum entries a release requires of tree, a commit or a merge's
-// tree, against parent's manifest (manifestFile), and the corrections its
-// go.work.sum needs. A version the manifest changes that carried(release)
+// tree, against parent's manifest (manifestFile), none without a parent, and
+// the corrections its go.work.sum needs, for the releases of paths, all unless
+// given. A version the manifest changes that carried(release)
 // reports was released before is listed in carried, not released.
-async function releaseSums(repoDir, tree, parent, { manifestFile, carried = () => false }) {
+async function releaseSums(repoDir, tree, parent, { manifestFile, carried = () => false, paths }) {
   const read = treeReader(repoDir, tree);
-  const parentManifest = await treeReader(repoDir, parent)(manifestFile);
+  const parentManifest = parent === undefined ? undefined : await treeReader(repoDir, parent)(manifestFile);
   const releases = [];
   const earlier = [];
   for (const release of releasesBetween(parentManifest, await read(manifestFile))) {
+    if (paths !== undefined && !paths.includes(release.path)) continue;
     if (carried(release)) earlier.push(release);
     else releases.push(release);
   }
@@ -377,14 +380,19 @@ export async function checkReleasePullRequest(repoDir, options) {
   return { ...build, stale: false, ...(await releaseSums(repoDir, build.head, build.target, { manifestFile })) };
 }
 
+// The SHA-1 or SHA-256 GitHub gives for no commit.
+const NO_COMMIT = /^(0{40}|0{64})$/;
+
 // parsePushed reads a push's range, <before>..<after>, as the workflows pass
 // github.event.before and github.sha. Neither revision may read as an option.
+// GitHub gives a push that creates its branch an all-zero before, which names
+// no commit: before is then undefined.
 export function parsePushed(text) {
   const [before, after, ...rest] = text.split('..');
   if (rest.length > 0 || !before || !after || [before, after].some(revision => revision.startsWith('-'))) {
     throw new Error(`--pushed takes <before>..<after>, not ${JSON.stringify(text)}`);
   }
-  return { before, after };
+  return { before: NO_COMMIT.test(before) ? undefined : before, after };
 }
 
 // parseReleaseShas reads the release-please job's release_shas output, as
@@ -414,23 +422,60 @@ export class PushOutsideHistory extends Error {
   }
 }
 
-// pushedReleaseCommits lists the release commits a push brought, oldest
-// first: each commit on after's first-parent chain since before whose
-// manifest differs from its first parent's. A shallow clone fetches the whole
-// history first, and the tags checkReleaseCommit reads; a before or after the
-// history lacks throws PushOutsideHistory.
+// pushedReleaseCommits lists the release commits a push to an existing branch
+// brought, oldest first: each commit on after's first-parent chain since
+// before whose manifest differs from its first parent's.
 export function pushedReleaseCommits(repoDir, { remote = 'origin', before, after, manifestFile = DEFAULT_MANIFEST_FILE }) {
+  readPushHistory(repoDir, remote, { before, after });
+  return manifestCommits(repoDir, `${before}..${after}`, manifestFile);
+}
+
+// standingReleases lists the releases that stand at after, the head of a
+// branch a push created, as { commit, paths }, oldest first: each commit on
+// after's first-parent chain that gave paths the versions after's manifest
+// names. The history's other releases are superseded: no build of after
+// reads their checksums.
+export function standingReleases(repoDir, { remote = 'origin', after, manifestFile = DEFAULT_MANIFEST_FILE }) {
+  readPushHistory(repoDir, remote, { after });
+  const versions = fileVersions(repoDir, manifestCommits(repoDir, after, manifestFile), manifestFile);
+  const [newest, ...older] = versions.reverse();
+  if (newest === undefined) return [];
+  const current = JSON.parse(newest.text);
+  const standing = [];
+  let commit = newest.sha;
+  let unsettled = Object.keys(current);
+  for (const { sha, text } of older) {
+    if (unsettled.length === 0) break;
+    const was = JSON.parse(text);
+    const paths = unsettled.filter(path => was[path] !== current[path]);
+    if (paths.length > 0) standing.unshift({ commit, paths });
+    unsettled = unsettled.filter(path => was[path] === current[path]);
+    commit = sha;
+  }
+  if (unsettled.length > 0) standing.unshift({ commit, paths: unsettled });
+  return standing;
+}
+
+// manifestCommits lists the commits on range's first-parent chain whose
+// manifest differs from their first parent's, oldest first.
+function manifestCommits(repoDir, range, manifestFile) {
+  return gitIn(repoDir)('rev-list', '--first-parent', '--reverse', range, '--', manifestFile).split('\n').filter(Boolean);
+}
+
+// readPushHistory readies the clone to list a push's commits. A shallow one
+// fetches the whole history, and the tags checkReleaseCommit reads; a push's
+// commit (by name in commits) the history lacks throws PushOutsideHistory.
+function readPushHistory(repoDir, remote, commits) {
   const git = gitIn(repoDir);
   if (git('rev-parse', '--is-shallow-repository').trim() === 'true') {
     fetch(repoDir, `the history of ${remote}`, '--unshallow', remote);
     fetch(repoDir, `the tags of ${remote}`, remote, 'refs/tags/*:refs/tags/*');
   }
-  for (const [name, revision] of [['before', before], ['after', after]]) {
+  for (const [name, revision] of Object.entries(commits)) {
     if (spawnSync('git', ['-C', repoDir, 'cat-file', '-e', `${revision}^{commit}`]).status !== 0) {
       throw new PushOutsideHistory(name, revision);
     }
   }
-  return git('rev-list', '--first-parent', '--reverse', `${before}..${after}`, '--', manifestFile).split('\n').filter(Boolean);
 }
 
 // checkReleaseCommit checks a release commit, the release PR's merge, after
@@ -438,10 +483,12 @@ export function pushedReleaseCommits(repoDir, { remote = 'origin', before, after
 // files its tags serve require. The release is what the merge changed in the
 // manifest against its first parent, less the versions tagged on a commit it
 // descends from (carried), which an earlier release commit holds to its own.
-export async function checkReleaseCommit(repoDir, commit, { manifestFile = DEFAULT_MANIFEST_FILE } = {}) {
-  const sha = gitIn(repoDir)('rev-parse', '--verify', `${commit}^{commit}`).trim();
+// A repository's first commit has no parent, so it releases its whole
+// manifest. With paths, only their releases are checked.
+export async function checkReleaseCommit(repoDir, commit, { manifestFile = DEFAULT_MANIFEST_FILE, paths } = {}) {
+  const [sha, parent] = gitIn(repoDir)('rev-list', '--parents', '--max-count=1', `${commit}^{commit}`).trim().split(' ');
   const carried = release => taggedBefore(repoDir, release, sha);
-  return { commit: sha, ...(await releaseSums(repoDir, sha, `${sha}^1`, { manifestFile, carried })) };
+  return { commit: sha, ...(await releaseSums(repoDir, sha, parent, { manifestFile, carried, paths })) };
 }
 
 // The go.work.sum lines a check found wrong, each removed line before each

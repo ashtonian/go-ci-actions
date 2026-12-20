@@ -186,7 +186,7 @@ push to main ──► release workflow (on: push)
                                    └─► unpublished (each refusal)
                   published (check-published), after every other job
                  run completes ─► release PR workflow (on: workflow_run) ─► release-pr
-release PR ──► release-merge.mjs (local): the signed merge, pushed to main ─► that push's run tags it
+release PR ──► release-merge.mjs (local), once CI has passed: the signed merge, pushed to main ─► that push's run tags it
 ```
 
 ## Release notes
@@ -269,14 +269,35 @@ gathered for that path and:
   message ([Commit messages](#commit-messages)), give new merges their header on
   their first line;
 - keeps a commit newer than the history it read, which it cannot place;
-- drops the commits from before a release path joined the config. A module split
-  out of another, as `core/client` out of `core`, lists the merge that split it
-  and what came after; the changes before it shipped in the releases of the path
-  that held its files then. The runner reads where each path joined from the
-  config's history on the target branch's first-parent chain (`config-file`):
-  the first commit whose config names it. Paths with the same commits keep what
-  the earliest of their starts keeps, and a path whose start the history does
-  not show keeps everything.
+- drops the commits that a release path's files shipped in while another path
+  held them. A module split out of another, as `core/client` out of `core`,
+  lists what changed below it since `core` last released, the merge that split
+  it included; the changes up to that release are in `core`'s notes.
+  release-please lists every change under the config the release reads, so
+  without this the split module would list them again, and `core`, which no
+  longer holds the files, would not list the ones it never released.
+
+  The runner reads this from the config's and the manifest's history on the
+  target branch's first-parent chain (`config-file`, `manifest-file`). Another
+  path holds a path's files while the config does not name the path, as
+  release-please splits a commit: the longest other path the path lies in,
+  unless that one excludes it (`exclude-paths`), or the root path when no other
+  contains it, unless the root excludes it. A release is a commit that changes
+  the version the manifest gives the holder or the path itself; a manifest's
+  first version of a path is where it starts, not a release. At the last commit
+  that took the files back from their holder, by naming the path or by the
+  holder excluding it, the path starts after the last release of its files
+  before that commit, its own or its holder's. A release in that same commit is
+  of the holder without the path's files.
+
+  A path without such a release keeps everything: one whose holder never
+  released, one no other held, as each path of the config's first version, and
+  a module added later beside the others. Its first release goes back as far as
+  release-please reads, so a repository that adopts the config after its
+  modules have released sets where that ends ([release-please
+  configuration](#release-please-configuration)). Paths with the same commits
+  keep what the earliest of their starts keeps, and all of them when one has no
+  start.
 
 `processCommits` is not told which path it is handling. release-please calls the
 plugin's `preconfigure` hook first, with each path's commits, and then hands
@@ -608,12 +629,14 @@ manifest against the target branch:
   its released `go.mod` files require, which is what the tag will serve. One
   that changes no version fails, `release PR releases nothing`; no release
   branch on the remote or a fetch that fails ends the check with status 2. On
-  success it prints the head it checked. `release-merge.mjs` runs the same check
-  and merges the release PR at that head ([Merging the release
-  PR](#merging-the-release-pr)). With `--build-only` it checks only that the
-  branch is release-please's build, on whatever head; the `release-pr` command
-  runs that on the release PR it has just built, so a build the merge check
-  would refuse fails that run.
+  success it prints the head it checked, then whether CI passed for it, as a
+  warning when no run shows that: the check itself passes either way, since CI
+  can still be running, or run the check. `release-merge.mjs` runs the same
+  check, refuses without CI, and merges the release PR at that head ([Merging
+  the release PR](#merging-the-release-pr)). With `--build-only` it checks only
+  that the branch is release-please's build, on whatever head; the `release-pr`
+  command runs that on the release PR it has just built, so a build the merge
+  check would refuse fails that run.
 - `--pushed <before>..<after>` with `--release-shas <json>`, which the
   `check-release-sums` command runs in the release workflow's `release-sums` job
   on every push to main once `release-please` has run, whatever its result,
@@ -624,6 +647,16 @@ manifest against the target branch:
   (the `release-shas` output of the `release` command), each checked once; a
   feature merge that adds a module's manifest entry counts too, and needs no
   line unless a workspace module requires that version.
+
+  A push that creates main has an all-zero `<before>`, and every commit in its
+  history is new to the branch, releases made long ago or in another repository
+  among them. The check then covers the releases that stand at `<after>`: for
+  each path of the manifest there, the commit that gave it the version it still
+  has, checked for the versions that stand. A release since superseded is left
+  out, since nothing built at `<after>` reads its checksum and its commit cannot
+  be changed. A commit in `release-shas` is checked whole, as on any push. The
+  job says so first:
+  `go.work.sum: the push created the branch at <after>; checking the releases its .release-please-manifest.json names, each at the commit that made it`.
 
   A commit releases only the versions whose tag (`<path>/v<version>`,
   `v<version>` for the root path `.`) doesn't already name a commit it descends
@@ -665,7 +698,9 @@ credentials and signing key.
    release PR has yet to complete: a run of `--release-pr-workflow`
    (`release-pr.yml`), or a run of `--release-workflow` (`release-please.yml`)
    for a push to the target, whose completion starts one (`runs.mjs`).
-5. It pushes the commit with `git push --atomic`, moving the target to it under
+5. It refuses unless a run shows CI passing for what the release PR releases
+   ([CI before the merge](#ci-before-the-merge)).
+6. It pushes the commit with `git push --atomic`, moving the target to it under
    `--force-with-lease` at the target the check read, and holding the release
    branch under `--force-with-lease` at the head the check passed.
 
@@ -741,6 +776,47 @@ make's `Error <status>`, and make itself exits 2. `--dry-run` refuses as the
 merge does while a rebuild is to come, and otherwise prints the
 `git commit-tree` and `git push` commands instead of running them.
 
+### CI before the merge
+
+Merging the release PR tags it: the push's release workflow run creates the tags
+before its own CI starts, and a published Go module version can't be taken back.
+So `release-merge.mjs`, dry run or not, asks for CI's result first
+(`ci-verdict.mjs`), of two commits in turn:
+
+1. **The release PR's head**, whose tree is the one the release tags. Any run of
+   `--ci-workflow` (`ci.yml`) on it counts, whatever started it. A release PR
+   opened with the job's `GITHUB_TOKEN` starts none, so run one with
+   `gh workflow run ci.yml -R <owner>/<repo> --ref release-please--branches--main`
+   (the workflow needs a `workflow_dispatch` trigger).
+2. **The commit of the target it is built on**, when no run on the head says
+   anything. The head differs from it by the version changes release-please
+   wrote alone. A run of `--ci-workflow` there counts, and so does the release
+   workflow's run, read by its `--ci-job` (`ci`) alone: the jobs the Actions API
+   names `ci`, `ci / <job>` (a called workflow's) or `ci (<values>)` (a
+   matrix's). A failed publication fails that run without the code being wrong,
+   so its other jobs count for nothing.
+
+On each commit the newest run that says something decides, by its latest attempt:
+
+- It passed: the merge goes on. A `--ci-job` passed when at least one of its
+  jobs succeeded and the rest were skipped, as CI's own change scope skips them.
+- It failed, timed out or could not start: refused. A failure on the head
+  refuses even where the target passed.
+- It has yet to complete: refused, until it does.
+- It was cancelled or skipped, or never reached the CI job: it says nothing, and
+  the next run, or the next commit, decides.
+
+With nothing that says CI passed, the merge is refused. So a repository whose CI
+has other names is refused until it passes `--ci-workflow` and `--ci-job`,
+rather than released unchecked. The tool reads a run's result, not what the run
+covered: a dispatch that runs part of CI counts as CI.
+
+`--skip-ci-check` (`make release-merge RELEASE_MERGE_SKIP_CI=1`) merges anyway,
+for an operator who has to release despite a red run or with the Actions API
+down. It skips no other check, prints
+`warning: merging without CI (--skip-ci-check): …` with what CI's state was, and
+holds for that one merge.
+
 ### Creating releases
 
 `run.mjs` does what `release-please-action` does: it creates the GitHub releases
@@ -800,7 +876,13 @@ command created the tag. Three commands and the workflow's own jobs do it:
     from the Actions API ([Release workflow runs](#release-workflow-runs) has
     the table), and refuses the release when no run publishes it, when the
     commit has no push run, and when the runs cannot be read (no token, an HTTP
-    error, a timeout or a malformed answer), the reason in the refusal.
+    error, a timeout or a malformed answer), the reason in the refusal;
+  - on a push that creates main (an all-zero `before`), the release that stands
+    before its head: the one tagged at the commit that gave `release-path` the
+    version the manifest still names. A run on that commit, from before main was
+    last deleted, may have published it, so it is looked up in the same way and
+    refused when no run is known to have. The releases it superseded are not
+    looked up, and the job's log says so.
 
   A release this run tagged at a commit after the push's head is that push's
   run's to select. Each refusal names the dispatch that publishes the release
@@ -969,7 +1051,9 @@ and version from `paths-released` and the manifest, or from the GitHub release.
   `release-pr` use the job's `GITHUB_TOKEN`, and a release PR opened with it
   starts no workflow, so the pull request CI never runs on it. With it, its
   account authors the release PR's commits, and `RELEASE_PLEASE_AUTHOR` must
-  name that account. Use a GitHub App's token rather than a user's
+  name that account. `release-merge.mjs` needs no CI run on the release PR where
+  CI passed on the commit it is built on ([CI before the
+  merge](#ci-before-the-merge)). Use a GitHub App's token rather than a user's
   ([Security](#security)); an installation token lasts an hour, so a secret
   cannot hold one, and the `release-please` and release PR jobs mint it from the
   App's key (`actions/create-github-app-token`) and pass it as `token` in place
@@ -980,6 +1064,11 @@ and version from `paths-released` and the manifest, or from the GitHub release.
   `<app-slug>[bot]`). Set it in the same change as the token: the release PR
   checks refuse commits by any other account. The release PR workflow passes it
   as `release-please-author: ${{ vars.RELEASE_PLEASE_AUTHOR }}`.
+- **CI's names.** `release-merge.mjs` and the release PR check read CI from a
+  workflow file `ci.yml` and from a job `ci` of the release workflow, as
+  [Workflows](#workflows) has them; with other names, pass `--ci-workflow` and
+  `--ci-job` to both. Give the CI workflow a `workflow_dispatch` trigger, so that
+  it can be run on the release PR.
 - **The Actions policy allows `workflow_run`**, which starts the release PR
   workflow once a push's release workflow run completes.
 - **Labels.** release-please finds a merged release PR to tag by its labels: the
@@ -990,10 +1079,14 @@ and version from `paths-released` and the manifest, or from the GitHub release.
 
 release-please's own settings stay in `release-please-config.json` (or
 `config-file`): release type, components, `exclude-paths`, `changelog-sections`,
-`extra-files`, `initial-version` for a path's first release, and
-`last-release-sha` for where release-please starts reading history. The action
-needs more of it than release-please does, and `check-config` checks each of the
-following, naming each finding in an error annotation titled
+`extra-files`, `initial-version` for a path's first release, and where
+release-please stops reading history. A path with a release of its own stops
+there. For one without, set `bootstrap-sha`, the last commit already released,
+which release-please reads only while a path has no release, or
+`last-release-sha`, which bounds every release; without either, the first
+release lists what the last 500 commits (`commit-search-depth`) changed. The
+action needs more of it than release-please does, and `check-config` checks each
+of the following, naming each finding in an error annotation titled
 `release-please config`:
 
 - **`plugins` names `first-parent` and `go-work-sum`.** The runner adds a
@@ -1189,7 +1282,7 @@ that token; a remote elsewhere, or over SSH, is read with git's own credentials.
 | `GITHUB_OUTPUT` (env) | path | set by the action | Step output file; required unless `--dry-run` |
 | `--repo` | `owner/name` | `$GITHUB_REPOSITORY` | Repository to release |
 | `--config-file` | path in the repository | `release-please-config.json` | release-please config, read from the default branch on GitHub; the plugin also reads its history in the clone, for where each release path starts |
-| `--manifest-file` | path in the repository | `.release-please-manifest.json` | Released versions, read from the default branch on GitHub |
+| `--manifest-file` | path in the repository | `.release-please-manifest.json` | Released versions, read from the default branch on GitHub; the plugin also reads its history in the clone, for the releases a split path starts after |
 | `--checkout` | local path | `.` | A clone of the repository. Building the release PR needs its full history (`fetch-depth: 0`): the runner fetches the default branch into it and reads the history there |
 | `--remote` | remote name | `origin` | The clone's remote for the repository; the default branch is fetched from it as GitHub has it when the run starts |
 | `--skip-github-release` | flag | off | Don't create releases: the `release-pr` command |
@@ -1226,14 +1319,17 @@ combination is refused with the usage, exit status 2:
 | `--pull-request` | flag | off | Check the open release PR's merge into the target branch, both fetched from `--remote`: release-please's build on the target's head, releasing something, and its `go.work.sum` holding the release's lines |
 | `--build-only` | flag | off | With `--pull-request`, check only that the release PR is release-please's build, on any head of the target branch: `release-pr`'s check of the build it made |
 | `--repo` | `owner/name` | `$GITHUB_REPOSITORY` | The repository `--pull-request` asks GitHub's API about; required with `--pull-request` |
-| `--pushed` | `<before>..<after>` | none | Check the release commits a push brought: each commit on `<after>`'s first-parent chain since `<before>` whose manifest differs from its first parent's. Fetches the whole history and the tags into a shallow clone; a `<before>` or `<after>` the history lacks (a force push's) fails |
+| `--pushed` | `<before>..<after>` | none | Check the release commits a push brought: each commit on `<after>`'s first-parent chain since `<before>` whose manifest differs from its first parent's, or, with an all-zero `<before>` (a push that created the branch), each release that stands at `<after>`. Fetches the whole history and the tags into a shallow clone; any other `<before>` or `<after>` the history lacks (a force push's) fails |
 | `--release-shas` | JSON array of commit SHAs, or empty | none | Check the commits release-please tagged: the `release` command's `release-shas` output, empty when it created no release or failed. Only with `--pushed`, the push whose run it is |
 | `--release-commit` | revision, repeatable | none | Check a release commit after tagging: its `go.work.sum` against its own `go.mod` files, the release taken against its first parent, which the clone must have, less the versions tagged on a commit it descends from |
 | `--remote` | remote name | `origin` | The remote `--pull-request` fetches the target branch and the release PR's branch from, as they are now, and a shallow clone's history comes from |
 | `--branch` | branch name | the repository's default branch, from GitHub's API | The target branch; the release PR's branch is the one release-please names for it (`release-please--branches--<branch>`). Without `--pull-request`, it only names the branch in the failure's advice |
 | `--checkout` | local path | `.` | A clone of the repository, or a directory in one; `--pull-request` fetches what it lacks |
 | `--manifest-file` | path in the repository | `.release-please-manifest.json` | The manifest whose versions a merge changes |
-| `GITHUB_TOKEN` (env) | string | none | Token `--pull-request` reads GitHub's API with: `contents: read` for the commits, and outside a workflow a collaborator's token for the `RELEASE_PLEASE_AUTHOR` variable (a classic token needs `repo`; `make release-pr-check` passes `gh auth token`'s). Without it the commits of a public repository are read anonymously, at 60 requests an hour, and the variable cannot be read at all |
+| `--ci-workflow` | workflow file name | `ci.yml` | The CI workflow, whose runs `--pull-request` reports on ([CI before the merge](#ci-before-the-merge)) |
+| `--ci-job` | job name | `ci` | The release workflow's job that runs CI, by its `name`, else its id |
+| `--release-workflow` | workflow file name | `release-please.yml` | The release workflow, whose `--ci-job` is read |
+| `GITHUB_TOKEN` (env) | string | none | Token `--pull-request` reads GitHub's API with: `contents: read` for the commits, `actions: read` for CI's runs, and outside a workflow a collaborator's token for the `RELEASE_PLEASE_AUTHOR` variable (a classic token needs `repo`; `make release-pr-check` passes `gh auth token`'s). Without it the commits of a public repository are read anonymously, at 60 requests an hour, and the variable cannot be read at all |
 | `RELEASE_PLEASE_AUTHOR` (env) | account login, or empty | unset | The account release-please's commits are authored by; empty means `github-actions[bot]`. The action always sets it, from `release-please-author`. Unset, `--pull-request` reads the repository variable from the API, a 404 meaning `github-actions[bot]` |
 
 `release-merge.mjs` takes `--repo` (required), `--remote`, `--branch`,
@@ -1244,22 +1340,25 @@ and:
 | Flag or setting | Type | Default | Description |
 |---|---|---|---|
 | `--config-file` | path in the repository | `release-please-config.json` | The config whose `label` names the labels release-please finds a merged release PR by |
-| `--release-workflow` | workflow file name | `release-please.yml` | The release workflow; a run of it for a push to the target branch that has yet to complete refuses the merge, since its completion starts a rebuild of the release PR |
+| `--release-workflow` | workflow file name | `release-please.yml` | The release workflow; a run of it for a push to the target branch that has yet to complete refuses the merge, since its completion starts a rebuild of the release PR. Its `--ci-job` on the commit the release PR is built on shows whether CI passed |
 | `--release-pr-workflow` | workflow file name | `release-pr.yml` | The release PR workflow; a run of it that has yet to complete refuses the merge |
+| `--ci-workflow` | workflow file name | `ci.yml` | The CI workflow, a run of which on the release PR's head, or on the commit it is built on, shows whether CI passed ([CI before the merge](#ci-before-the-merge)). One GitHub does not know counts as having no runs |
+| `--ci-job` | job name | `ci` | The release workflow's job that runs CI, by its `name`, else its id: the jobs the Actions API names so, or so followed by ` / ` or ` (` |
+| `--skip-ci-check` | flag | off | Merge though no run shows CI passing, printing what CI's state was; `make release-merge RELEASE_MERGE_SKIP_CI=1` passes it. Every other check still refuses |
 | `--merged-wait` | whole seconds, from 1 | `120` | How long it waits, after the push, for GitHub to show the release PR merged as the merge commit, and again after a second merge that lands the release |
 | `--settle-wait` | whole seconds, from 1, less than `--merged-wait` | `10` | How long GitHub must keep showing the release PR closed unmerged, or open at a head other than the one merged, after the push before the tool lands the release itself. GitHub showed such a state for 0.2 to 1.2 seconds before marking a pull request merged in 13 of 14 pushes that merged it and deleted its branch (ashtonian/pkg#588) |
-| `--dry-run` | flag | off | Print the `git commit-tree` and `git push` commands the check allows instead of running them, refusing as the merge does while a rebuild of the release PR is to come; `make release-merge RELEASE_MERGE_DRY_RUN=1` passes it |
+| `--dry-run` | flag | off | Print the `git commit-tree` and `git push` commands the check allows instead of running them, refusing as the merge does while a rebuild of the release PR is to come or CI has not passed; `make release-merge RELEASE_MERGE_DRY_RUN=1` passes it |
 | git identity (git config) | `user.name`, `user.email` | none | Who the merge commit is made as, from the `--checkout` clone's effective git config. `release-merge.mjs` reads it (`git var`) before making the merge; without one it merges nothing |
 | commit signing (git config) | `user.signingkey`, and `gpg.format` | none | The key `git commit-tree -S` signs the merge with, from the `--checkout` clone's effective git config (`gpg.format ssh` for an SSH key; `gpg.program` or `gpg.ssh.program` when not the default). Without a key it can use, it merges nothing |
 | push access to `--remote` | git credentials | none | The merger's own credentials for pushing to the target branch and, when GitHub leaves the release PR unmerged, the release branch |
-| `GITHUB_TOKEN` (env) | string | `gh auth token`'s through make | As `--pull-request`'s above, and also `actions: read` for the runs that rebuild the release PR, and `pull-requests: write` to open a release PR in place of one GitHub closed unmerged and move its labels (a classic token needs `repo`) |
+| `GITHUB_TOKEN` (env) | string | `gh auth token`'s through make | As `--pull-request`'s above, and also `actions: read` for CI's runs and those that rebuild the release PR, and `pull-requests: write` to open a release PR in place of one GitHub closed unmerged and move its labels (a classic token needs `repo`) |
 
 `select-publication.mjs`, the `select-publication` command:
 
 | Flag or variable | Type | Default | Description |
 |---|---|---|---|
 | `--path` | release path | required | The path whose release the push publishes (`core`); its releases are tagged `<path>/v<semver>`, `v<semver>` for `.` |
-| `--pushed` | `<before>..<after>` | required | The push's range, `github.event.before` and `github.sha`. Fetches the whole history and the tags into a shallow clone; a `<before>` or `<after>` the history lacks (a force push's) fails |
+| `--pushed` | `<before>..<after>` | required | The push's range, `github.event.before` and `github.sha`; an all-zero `<before>` is a push that created the branch. Fetches the whole history and the tags into a shallow clone; any other `<before>` or `<after>` the history lacks (a force push's) fails |
 | `--release-shas` | JSON array of commit SHAs, or empty | none | The commits the run's `release` command tagged. A release of `--path` at one before the push is refused unless a push run of `--workflow` on it publishes it; one after the push's head is left to its own push's run |
 | `--workflow` | workflow file name | required | The workflow whose push runs publish the releases (`release-please.yml`), matched by its path `.github/workflows/<file>`, never its runs' names, and whose dispatch the refusals name |
 | `--repo` | `owner/name` | `$GITHUB_REPOSITORY` | The repository the refusals' dispatches and the Actions API name |
@@ -1380,7 +1479,10 @@ and:
   (`GET …/actions/workflows/<release workflow>/runs?event=push&branch=<target>&status=<s>`
   and `GET …/actions/workflows/<release PR workflow>/runs?status=<s>`, for each
   of `requested`, `queued`, `pending`, `waiting` and `in_progress`, 100 a page,
-  a run matched by its `path`), and, for a release PR GitHub closed unmerged,
+  a run matched by its `path`; and for CI
+  `GET …/actions/workflows/<workflow>/runs?head_sha=<commit>` of the CI and the
+  release workflow and `GET …/actions/runs/<id>/jobs?filter=latest`, which
+  `--pull-request` reads too), and, for a release PR GitHub closed unmerged,
   `POST …/pulls`, `POST …/issues/<N>/labels` and
   `DELETE …/issues/<N>/labels/<label>`; `git commit-tree -S` with the merger's
   signing key, `git push --atomic` and `git ls-remote` against `--remote`, and
@@ -1709,18 +1811,20 @@ release-pr-check: release-tools
 	GITHUB_TOKEN=$${GITHUB_TOKEN:-$$(gh auth token)} node $(RELEASE_PLEASE)/check-release-sums.mjs --pull-request --repo $(GITHUB_REPO)
 
 release-merge: release-tools
-	GITHUB_TOKEN=$${GITHUB_TOKEN:-$$(gh auth token)} node $(RELEASE_PLEASE)/release-merge.mjs --repo $(GITHUB_REPO) $(if $(RELEASE_MERGE_DRY_RUN),--dry-run)
+	GITHUB_TOKEN=$${GITHUB_TOKEN:-$$(gh auth token)} node $(RELEASE_PLEASE)/release-merge.mjs --repo $(GITHUB_REPO) $(if $(RELEASE_MERGE_DRY_RUN),--dry-run) $(if $(RELEASE_MERGE_SKIP_CI),--skip-ci-check)
 ```
 
 A repository whose release files are not at the defaults passes `--config-file`
 and `--manifest-file` to `release-merge.mjs`, and `--manifest-file` to the
 release PR check; one whose workflows have other file names passes
-`--release-workflow` and `--release-pr-workflow`.
+`--release-workflow` and `--release-pr-workflow`, and to both tools
+`--release-workflow`, `--ci-workflow` and `--ci-job`.
 
 ```bash
 make release-pr-check                        # the open release PR's merge into origin/main, checked; changes nothing
 make release-merge                           # the same check, then the merge at the head it passed
 make release-merge RELEASE_MERGE_DRY_RUN=1   # the check, then the commit and push commands it would run
+make release-merge RELEASE_MERGE_SKIP_CI=1   # the merge though CI has not passed, for a release that can't wait
 RELEASE_PLEASE=~/.cache/go-ci-actions/release-please
 GITHUB_TOKEN="$(gh auth token)" node "$RELEASE_PLEASE/run.mjs" --repo <owner>/<repo> --dry-run
 gh pr view <N> -R <owner>/<repo> --json body -q .body > "$TMPDIR/description.md"
@@ -1749,15 +1853,20 @@ check on the current branch, with a pull request's description.
   `GITHUB_SERVER_URL` with `env`'s `GITHUB_TOKEN`; `keepsCredentials(checkout,
   env)`, whether a clone holds the credentials `actions/checkout` persists,
   throwing when git cannot read its configuration.
+- `file-versions.mjs`: `fileVersions(repoDir, commits, file)`, each version a
+  file has along `commits` (oldest first) as `{sha, text}`, `sha` the first
+  commit to hold it, read by two git processes however long the history.
 - `first-parent.mjs`: `fetchBranchHead(repoDir, remote, branch)` fetches the
-  branch, with `GITHUB_TOKEN` when the process has one, and returns its commit. `readHistory(repoDir, ref, {configFile})`
+  branch, with `GITHUB_TOKEN` when the process has one, and returns its commit. `readHistory(repoDir, ref, {configFile, manifestFile})`
   refuses a shallow clone and returns
   `{mergeOf, messageOf, branchCommits, revertedWithin}`: a `Map` from each
   commit a first-parent merge brought in to that merge, each such merge's whole
   message, each such non-merge commit's message and changed files (a rename's
   old and new paths both), and the commits a revert on the same merge's branch
-  undid, with the reverts; it reads where each release path starts from
-  `configFile`'s history. `typeRanker(sections)` ranks commit types by
+  undid, with the reverts; from `configFile`'s history it also returns
+  `positionOf`, each first-parent commit's place, and `startOf`, the commit
+  after the last release of each split path's files, read with `manifestFile`'s
+  history (default `.release-please-manifest.json`). `typeRanker(sections)` ranks commit types by
   `changelog-sections`.
   `firstParentCommits(commits, history, {headerOf, rank, complete, branches, warn})`
   filters one path's release-please `ConventionalCommit`s as [First-parent
@@ -1838,13 +1947,18 @@ check on the current branch, with a pull request's description.
   `releases`, `sums`, `add` and `remove` of a current build;
   `releasePullRequestVerdict(result, {remote, branch, releaseBranch, manifestFile, buildOnly})`,
   `{ok, text}`, the line either check prints; `parsePushed(text)`, a push's
-  `<before>..<after>` as `{before, after}`; `parseReleaseShas(text)`;
+  `<before>..<after>` as `{before, after}`, `before` undefined for a push that
+  created its branch; `parseReleaseShas(text)`;
   `pushedReleaseCommits(repoDir, {remote, before, after, manifestFile})`, the
-  release commits a push brought, oldest first, throwing `PushOutsideHistory`
-  for a `before` or `after` the history lacks; `releaseTag({path, version})`, a
-  release's tag; and `checkReleaseCommit(repoDir, commit, {manifestFile})`,
-  `{commit, releases, carried, sums, add, remove}`, `carried` the versions the
-  manifest changes that are tagged on a commit it descends from.
+  release commits a push to an existing branch brought, oldest first, and
+  `standingReleases(repoDir, {remote, after, manifestFile})`, the releases that
+  stand at the head of a branch a push created, as `{commit, paths}`, oldest
+  first, both throwing `PushOutsideHistory` for a `before` or `after` the
+  history lacks; `releaseTag({path, version})`, a release's tag; and
+  `checkReleaseCommit(repoDir, commit, {manifestFile, paths})`,
+  `{commit, releases, carried, sums, add, remove}` for the releases of `paths`
+  (all unless given), `carried` the versions the manifest changes that are
+  tagged on a commit it descends from.
 - `check-release-sums.mjs`: the checks' command. It exits 0 when the merge or
   commit holds its lines, 1 when the release PR is not release-please's build,
   is built from an earlier head of the target branch or releases nothing, or a
@@ -1855,6 +1969,12 @@ check on the current branch, with a pull request's description.
 - `release-merge.mjs`: the local merge ([Merging the release
   PR](#merging-the-release-pr)); exit 0 merged, 1 refused with nothing merged, 2
   when it cannot tell or cannot land the release.
+- `ci-verdict.mjs`: `ciVerdict(api, repository, {releasePr, head, target, branch,
+  releaseBranch, ciWorkflow, ciJob, releaseWorkflow})`, `{passed, text, remedy}`:
+  whether CI passed for a release PR, the run that says so, and what to do when
+  none does ([CI before the merge](#ci-before-the-merge)); it throws when the
+  Actions API can't be read. `CI_OPTIONS` and `parseCiOptions(values)`, the flags
+  that name CI, which `release-merge.mjs` and `check-release-sums.mjs` share.
 - `github-api.mjs`: `githubApi({apiUrl, token, fetchImpl, timeoutMs})`,
   `{url, get, find, post, remove}`: `url(endpoint, params)` the URL of a path
   below the API's base with `params` as its query, `get(endpoint, params)` the
@@ -1896,12 +2016,14 @@ check on the current branch, with a pull request's description.
   release commit the push brought before it and of each pre-release, and of the
   `tagged` commits (the run's `release-shas`) outside the push, the stable
   releases at `before` and its ancestors (`earlier`) and those after (`later`),
-  throwing for a commit tagged twice; `earlierPublication(earlier, runsOf)`,
+  throwing for a commit tagged twice; with `before` undefined, a push that
+  created its branch, `earlier` holds the release that stands before the head
+  and those of `tagged` in its history; `earlierPublication(earlier, runsOf)`,
   each earlier release with `runs`, `runsOf(commit)`'s verdicts, or the `error`
   that lookup threw; `unpublishedEarlier(settled)`, those no run publishes, a
   failed lookup's included;
   `refusal(release, {path, repository, head, workflow})` and
-  `earlierRefusal(settled, {repository, workflow})`, the line saying why a
+  `earlierRefusal(settled, {repository, workflow, createdBranch})`, the line saying why a
   refused release is unpublished and which dispatch publishes it
   (`howToPublish(tag, repository, workflow)`), or for a pre-release that
   publication is stable-only; `isPrerelease(path, tag)`;
@@ -1926,6 +2048,9 @@ check on the current branch, with a pull request's description.
   `actionsRuns({apiUrl, token, repository, workflow, fetchImpl, timeoutMs})`,
   the lookup `commit => [{id, url, publishes, state}]` over the Actions API,
   which throws on an HTTP error, a timeout, a malformed answer or no token;
+  `commitRuns(api, repository, workflow, commit, params)`, the runs of `workflow`
+  on `commit`, and `runJobs(api, repository, id)`, the jobs of a run's latest
+  attempt;
   `incompleteRuns(api, repository, workflow, params)`, the runs of `workflow`
   (its file name) that have yet to complete, of those the runs API's `params`
   select (`event`, `branch`), one listing for each status of such a run, a run
@@ -2068,11 +2193,12 @@ Its log says:
 - `core: core/vX.Y.Z, tagged by this run at <sha> before the push, is run <id>'s to publish (<state>)`,
   or `… has no run that publishes it; unpublished fails naming it`, for a
   release the run's `release` command tagged at a commit an earlier push
-  brought;
+  brought, or one that stands in the history a push created main with
+  (`tagged at <sha> before the push's head`);
 - `… after the push's head, is its own push's run's to publish` for a release
   tagged at a commit after the push's head; that push's run selects it.
 
-For a release at a commit an earlier push brought, `sdk-release` reads that
+For such a release, `sdk-release` reads that
 commit's push runs of the workflow and their latest jobs from the Actions API.
 The first of these states that holds of a run decides whether it publishes the
 release:
@@ -2390,6 +2516,30 @@ the run with
   (`gh run watch <id> -R <owner>/<repo>`) and the release PR workflow run after
   them, then run it again. A run stuck `queued` or `waiting` holds every merge:
   let it finish or cancel it (`gh run cancel <id> -R <owner>/<repo>`).
+- **`error: CI failed for release PR #<N>: <run> on its head <sha> …`** or
+  **`… on its base <sha> on main failed in <jobs> …`** (`Error 1` from
+  `make release-merge`, dry run or not; a warning from the release PR check):
+  nothing merged. Open the run it links. If the code is wrong, fix it on main;
+  the release PR is rebuilt on the fix. If it is not (a runner lost, a test that
+  fails now and then), rerun the failed jobs
+  (`gh run rerun <id> -R <owner>/<repo> --failed`): a run's latest attempt is the
+  one that counts. Then run it again.
+- **`error: CI is still running for release PR #<N>: …`** (`Error 1`): wait for
+  the run it links (`gh run watch <id> -R <owner>/<repo>`), then run it again.
+- **`error: no run shows CI passing for release PR #<N>, on its head <sha> or its base <sha> on main: …`**
+  (`Error 1`): CI ran on neither commit, or each run of it was cancelled or
+  skipped, as when a failed `release-please` or `release-sums` job skips `ci`.
+  Run CI on the release PR with the `gh workflow run` the message prints, wait
+  for it, and run it again. `HTTP 422` from that command means the CI workflow
+  has no `workflow_dispatch` trigger. If CI did run there, its workflow or job
+  has another name: pass `--ci-workflow` and `--ci-job`.
+- **Releasing though CI has not passed**: `make release-merge
+  RELEASE_MERGE_SKIP_CI=1` skips this one refusal and prints what CI's state was.
+  The tags it leads to can't be taken back, so read the run's failure first.
+- **`release-merge failed: reading whether CI passed for release PR #<N>: GET …: HTTP <status>; nothing merged`**
+  (`Error 2`): the Actions API refused; a 403 or 404 is a token without
+  `actions: read` (`gh auth status`), or a `--release-workflow` that names no
+  workflow of the repository; a 5xx is GitHub's own, so run it again.
 - **`release-merge failed: reading the workflow runs that would rebuild release PR #<N>: GET …: HTTP <status>; nothing merged`**
   (`Error 2`): the Actions API refused; a 403 or 404 is a token without
   `actions: read` (`gh auth status`), or a `--release-workflow` or
@@ -2535,6 +2685,11 @@ output.
 - **`core/vX.Y.Z is not published: npm provenance attests a run's own commit, and this push brought <sha> before its head <head>, so no run publishes it. Publish it with gh workflow run …`**
   in an `unpublished` error: two release commits reached main in one push. Run
   the dispatch the line names.
+- **`core/vX.Y.Z is not known to be published: it is tagged at <sha>, in the history this push created the branch with, and …`**
+  in an `unpublished` error: the push created main, and no run on that commit is
+  known to have published the release main's manifest names. If the registry
+  holds the version, nothing is missing and the next push's run doesn't ask
+  again. If it lacks it, run the dispatch the line names.
 - **`core/vX.Y.Z is not published: this run's release-please job tagged it at <sha>, which an earlier push brought, and …`**
   in an `unpublished` error: the rest of the line says why no run on that commit
   publishes it. For `no push run of <workflow> on it publishes it (run <id>: …)`
@@ -2756,6 +2911,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
 - `plugin.mjs`: `FirstParentPlugin`, `FirstParentLinkedVersions`,
   `registerFirstParent`: the plugin release-please builds from the config;
   `runnerPlugins`, the runner's plugin order.
+- `file-versions.mjs`: `fileVersions`: a file's versions along a list of
+  commits, for the config's history and the manifest's.
 - `first-parent.mjs`: `fetchBranchHead`, `readHistory`, `typeRanker`,
   `firstParentCommits`, `revertsWithin`, `commitOverride`: which commits count,
   the type, notes and references a merge takes over, and the warning about a
@@ -2783,10 +2940,12 @@ titled `Release notes`, naming a commit (short sha and subject) or
   `earlierPublication`, `unpublishedEarlier`, `refusal`, `earlierRefusal`,
   `howToPublish`, `checkPublished`: the release of a path a push publishes,
   those no run can, and whether the push's release was published.
-- `runs.mjs`: `runPublishes`, `actionsRuns`, `incompleteRuns`, `JOBS`,
-  `SELECTED_STEP`: whether a commit's runs of the workflow publish the release
-  tagged at it, and which runs of a workflow have yet to complete, from the
-  Actions API.
+- `runs.mjs`: `runPublishes`, `actionsRuns`, `incompleteRuns`, `commitRuns`,
+  `runJobs`, `JOBS`, `SELECTED_STEP`: whether a commit's runs of the workflow
+  publish the release tagged at it, which runs of a workflow have yet to
+  complete, and a commit's runs and their jobs, from the Actions API.
+- `ci-verdict.mjs`: `ciVerdict`, `parseCiOptions`, `CI_OPTIONS`: whether CI
+  passed for what a release PR releases.
 - `registry.mjs`: `registryHasVersion`: whether an npm registry holds a package
   version.
 - `select-publication.mjs`: the `select-publication` command and its step
@@ -2841,8 +3000,13 @@ titled `Release notes`, naming a commit (short sha and subject) or
   branch doesn't back it; the warning naming a merge with a branch commit
   release-please cannot read, and none under the merge's own override;
   `readHistory` on scratch repositories (a sync merge, a branch cut from
-  another, a wrapped subject, branch commits' files); `fetchBranchHead` against
-  a bare remote.
+  another, a wrapped subject, branch commits' files, and where each release path
+  starts: after its holder's last release, the longest holder's rather than the
+  root's, where the holder excluded it, after a release of its own or its
+  holder's when it went back and came out again, a release in the splitting
+  commit not counted, and no start for a path whose holder never released or
+  that no other held);
+  `fetchBranchHead` against a bare remote.
 - `plugin.test.mjs`: the runner's plugin order and the plugins it adds; the
   config's `first-parent` built through release-please's factory;
   release-please's own parse of a merge with trailers, a respaced subject, a
@@ -2862,7 +3026,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   before, with a module joining the group, and with the whole group released for
   the first time (no release to read, so a module's latest is its manifest
   version); an open release PR whose notes are unchanged rebuilt on the branch
-  (`always-update`); a root module in a linked group (`root-group-fixture.mjs`)
+  (`always-update`); a first release listing the changes a repository's history
+  holds from before its config; a module split out listing the changes below
+  it that its parent had not released (#45); a root module in a linked group (`root-group-fixture.mjs`)
   released at the group's version with its section headed by the version
   alone, its notes comparing `v<version>` tags and its merge tagged
   `v<version>`, for a fix in the root with a feature below it and for a feature
@@ -2891,12 +3057,14 @@ titled `Release notes`, naming a commit (short sha and subject) or
   another message, main merged in) refused by both checks; the author from the
   environment and the repository variable; a private remote read with the token,
   and refused with another; GitHub's API failing closed, an answer without a
-  default branch included; no
+  default branch included; CI's result reported without failing the check; no
   release branch, a branch with nothing main lacks, a merge releasing nothing
   and an unreachable remote failing closed; release commits merged behind main
   and current; versions a workspace `go.sum` holds; a push's release commits
   from its first-parent chain and from `release-shas`, from a shallow clone too,
-  and a push the history lacks failing closed; a branch's merge of main after a
+  and a push the history lacks failing closed; a push that creates the branch
+  checked for the releases that stand at its head, the repository's first commit
+  among them, and not for those superseded; a branch's merge of main after a
   release releasing nothing; each package's tag as release-please names it; the
   release PR check and a push's check reading a manifest at a path
   `--manifest-file` names; the command's arguments and refusals; the lines
@@ -2911,7 +3079,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   when no run publishes it, it has no run, or its runs cannot be read; the
   command's step outputs from a shallow clone against a fake Actions API, its
   release commits read from the manifest `--manifest-file` names, its
-  argument and history errors, and a run from the tools without their
+  argument and history errors, a push that creates the branch publishing the
+  head's release and refusing the one that stands before it unless a run
+  published it, and a run from the tools without their
   dependencies; the remote's release tags as it has them now; `checkPublished`
   for each `publish` result, a registry holding the version, one that cannot be
   read, a pre-release and a commit tagged twice; a registry below a path, with
@@ -2930,12 +3100,14 @@ titled `Release notes`, naming a commit (short sha and subject) or
   merge; a rebuild that lands with the merge, with the merge's tree and without;
   another push to main or a rebuild before or as the push lands, merging
   nothing; a run that rebuilds the release PR still to come refusing the merge
-  and the dry run; the wait through an open, a closed unmerged or a failed read,
-  and a merge it never shows or shows as another commit; a merger who cannot
-  sign or has no git identity; the dry run; each refusal pushing nothing and
-  writing nothing to GitHub; answers it cannot read and flags it refuses; the
-  labels and manifest read from the files `--config-file` and
-  `--manifest-file` name.
+  and the dry run; CI's result on the release PR's head, then on the commit it
+  is built on, by its CI jobs alone, for each way a run can end, under other
+  names, skipped by flag and unreadable; the wait through an open, a closed
+  unmerged or a failed read, and a merge it never shows or shows as another
+  commit; a merger who cannot sign or has no git identity; the dry run; each
+  refusal pushing nothing and writing nothing to GitHub; answers it cannot read
+  and flags it refuses; the labels and manifest read from the files
+  `--config-file` and `--manifest-file` name.
 - `merged-release.test.mjs`: `awaitPushedRelease` against a fake pulls API with
   an injected clock: commits that merged no release PR waiting for nothing; a
   release PR shown merged at once, after a failed read and on the third read;

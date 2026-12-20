@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { setLogger } from 'release-please';
 import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
 import { Version } from 'release-please/build/src/version.js';
 import { treeGitHub } from './config-check.mjs';
+import { readHistory } from './first-parent.mjs';
 import { parseGoMod, parseGoWork } from './gomod.mjs';
 import { runnerManifest } from './manifest.mjs';
 import { ROOT_GROUP_CONFIG_FILE, ROOT_GROUP_MANIFEST_FILE, ROOT_GROUP_MODULES, rootGroupFiles } from './root-group-fixture.mjs';
@@ -33,7 +38,7 @@ function repository(manifest, commits, unreleased) {
   return github;
 }
 
-const history = { mergeOf: new Map(), messageOf: new Map(), branchCommits: new Map() };
+const NO_HISTORY = { mergeOf: new Map(), messageOf: new Map(), branchCommits: new Map() };
 
 async function load(commits = [], unreleased = []) {
   let loaded;
@@ -42,7 +47,7 @@ async function load(commits = [], unreleased = []) {
   loaded = await runnerManifest(github, 'main', {
     configFile: 'release-please-config.json',
     manifestFile: '.release-please-manifest.json',
-    history,
+    history: NO_HISTORY,
     warn: type => warned.push(type),
   });
   return { manifest: loaded, github, warned };
@@ -124,8 +129,9 @@ test('an open release PR whose notes are unchanged is rebuilt on the branch', as
 
 // The root-group fixture as main, every package released at its manifest
 // version and commits (newest first) since; merged are the merged pull
-// requests GitHub lists, whose releases release-please tags.
-async function loadRootGroup(commits, merged = []) {
+// requests GitHub lists, whose releases release-please tags, and history what
+// readHistory read of the commits.
+async function loadRootGroup(commits, { merged = [], history = NO_HISTORY } = {}) {
   const files = rootGroupFiles();
   const read = path => files[path];
   let loaded;
@@ -142,7 +148,7 @@ async function loadRootGroup(commits, merged = []) {
   loaded = await runnerManifest(github, 'main', {
     configFile: ROOT_GROUP_CONFIG_FILE,
     manifestFile: ROOT_GROUP_MANIFEST_FILE,
-    history: { mergeOf: new Map(), messageOf: new Map(), branchCommits: new Map() },
+    history,
     warn: type => warned.push(type),
   });
   assert.deepEqual(warned, [], 'the config names every plugin');
@@ -188,8 +194,114 @@ for (const { name, commits } of rootGroupChanges) {
       files: [],
       sha: 'd'.repeat(40),
     };
-    const tagged = await (await loadRootGroup([], [merged])).buildReleases();
+    const tagged = await (await loadRootGroup([], { merged: [merged] })).buildReleases();
     const tags = tagged.map(release => `${release.path} ${release.tag.toString()}`).sort();
     assert.deepEqual(tags, ['. v0.33.0', ...ROOT_GROUP_MODULES.map(path => `${path} ${path}/v0.33.0`)].sort());
   });
 }
+
+// A repository can adopt release-please after changes no release has listed:
+// the config's first version names paths whose files are older than it.
+// release-please's own boundary, here the last release, ends the list.
+test('a release lists the changes main holds from before its release-please config', async t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'before-config-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', env }).trim();
+  git('init', '-q', '-b', 'main');
+  const files = rootGroupFiles();
+  const commits = [];
+  const commit = (message, names) => {
+    for (const name of names) {
+      fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+      fs.writeFileSync(path.join(repo, name), files[name] ?? `${message}\n`);
+    }
+    git('add', '--all');
+    git('commit', '-q', '-m', message);
+    commits.unshift({ sha: git('rev-parse', 'HEAD'), message, files: names });
+  };
+  commit('feat!: move the modules', Object.keys(files).filter(name => name.endsWith('go.mod')));
+  commit('fix: a client fix', ['client/fix.go']);
+  commit('build: configure release-please', [ROOT_GROUP_CONFIG_FILE, ROOT_GROUP_MANIFEST_FILE]);
+  commit('fix: a driver fix', ['driver/fix.go']);
+
+  const history = readHistory(repo, 'HEAD', { configFile: ROOT_GROUP_CONFIG_FILE });
+  const [pr] = await (await loadRootGroup(commits, { history })).buildPullRequests();
+
+  const notes = Object.fromEntries(pr.body.releaseData.map(release => [release.component || '.', release.notes]));
+  for (const module of ['.', ...ROOT_GROUP_MODULES]) assert.match(notes[module], /\* move the modules/, `${module} lists the move`);
+  assert.match(notes.client, /\* a client fix/);
+  assert.match(notes.driver, /\* a driver fix/);
+});
+
+// ashtonian/go-ci-actions#45: a below a/sub, released, then changed there,
+// and only then split a/sub out. Its unreleased change is a/sub's to list.
+test('a module split out lists the changes below it that its parent had not released', async t => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'split-'));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8', env }).trim();
+  git('init', '-q', '-b', 'main');
+  const configFile = 'release-please-config.json';
+  const manifestFile = '.release-please-manifest.json';
+  const json = value => `${JSON.stringify(value, null, 2)}\n`;
+  const config = paths => json({
+    'release-type': 'go',
+    'include-component-in-tag': true,
+    'include-v-in-tag': true,
+    'tag-separator': '/',
+    'bump-minor-pre-major': true,
+    'separate-pull-requests': false,
+    plugins: ['first-parent', 'go-work-sum'],
+    packages: Object.fromEntries(paths.map(dir => [dir, { component: dir }])),
+  });
+  const files = {};
+  const commits = [];
+  const commit = (message, changed) => {
+    for (const [name, text] of Object.entries(changed)) {
+      files[name] = text;
+      fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
+      fs.writeFileSync(path.join(repo, name), text);
+    }
+    git('add', '--all');
+    git('commit', '-q', '-m', message);
+    const sha = git('rev-parse', 'HEAD');
+    commits.unshift({ sha, message, files: Object.keys(changed) });
+    return sha;
+  };
+  const gomod = dir => `module example.com/repo/${dir}\n\ngo 1.26\n`;
+  commit('build: configure release-please', {
+    [configFile]: config(['a', 'b']),
+    [manifestFile]: json({ a: '0.0.0', b: '0.0.0' }),
+    'a/go.mod': gomod('a'),
+    'b/go.mod': gomod('b'),
+  });
+  commit('chore: release main (#1)', { [manifestFile]: json({ a: '0.1.0', b: '0.1.0' }) });
+  // release-please reads the commits since the release from GitHub.
+  commits.length = 0;
+  commit('feat: a change below a/sub, after the release (#2)', { 'a/sub/sub.go': 'package sub\n' });
+  commit('fix: a change in a itself (#3)', { 'a/a.go': 'package a\n' });
+  commit('feat: make a/sub a module of its own (#4)', {
+    [configFile]: config(['a', 'a/sub', 'b']),
+    [manifestFile]: json({ a: '0.1.0', 'a/sub': '0.0.0', b: '0.1.0' }),
+    'a/sub/go.mod': gomod('a/sub'),
+  });
+
+  const history = readHistory(repo, 'HEAD', { configFile, manifestFile });
+  let loaded;
+  const github = treeGitHub(name => files[name], {
+    tracked: Object.keys(files).sort(),
+    released: { a: '0.1.0', b: '0.1.0' },
+    unreleased: ['a/sub'],
+    commits,
+    strategies: () => loaded.getStrategiesByPath(),
+  });
+  loaded = await runnerManifest(github, 'main', { configFile, manifestFile, history, warn: () => {} });
+  const [pr] = await loaded.buildPullRequests();
+
+  const notes = Object.fromEntries(pr.body.releaseData.map(release => [release.component, release.notes]));
+  assert.match(notes['a/sub'], /\* a change below a\/sub, after the release/);
+  assert.match(notes['a/sub'], /\* make a\/sub a module of its own/);
+  assert.doesNotMatch(notes.a, /a change below a\/sub/);
+  assert.match(notes.a, /\* a change in a itself/);
+});

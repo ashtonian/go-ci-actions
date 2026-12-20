@@ -9,7 +9,8 @@
 // With --release-shas, the commits the run's release-please job tagged, a
 // release among them at a commit before the push is refused unless a run of
 // --workflow on that commit publishes it, read from the Actions API at
-// GITHUB_API_URL with GITHUB_TOKEN (runs.mjs).
+// GITHUB_API_URL with GITHUB_TOKEN (runs.mjs). So is the release that stands
+// in the history a push created its branch with (an all-zero <before>).
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
 import { Output } from './outputs.mjs';
@@ -51,6 +52,8 @@ async function main() {
     throw err;
   }
   const { head, tag, refused, earlier, later } = selected;
+  const createdBranch = args.pushed.before === undefined;
+  if (createdBranch) console.log(`${args.path}: the push created the branch at ${head}; of the releases its history holds, only the one ${args['manifest-file']} names there is looked up`);
   console.log(tag === '' ? `${args.path}: no release is tagged at ${head}; nothing to publish` : `${args.path}: ${head} is tagged ${tag}; publish follows the push's ci`);
   for (const { tag: other, commit } of refused) {
     const why = isPrerelease(args.path, other) ? ', is a pre-release, and publication is stable-only' : " before the push's head, has no run of its own";
@@ -65,15 +68,16 @@ async function main() {
     workflow: args.workflow,
   });
   const settled = await earlierPublication(earlier, runsOf);
+  const where = release => (createdBranch ? `tagged at ${release.commit} before the push's head` : `tagged by this run at ${release.commit} before the push`);
   for (const release of settled) {
     const publisher = release.runs?.find(run => run.publishes);
-    if (publisher) console.log(`${args.path}: ${release.tag}, tagged by this run at ${release.commit} before the push, is run ${publisher.id}'s to publish (${publisher.state})`);
+    if (publisher) console.log(`${args.path}: ${release.tag}, ${where(release)}, is run ${publisher.id}'s to publish (${publisher.state})`);
   }
   const unpublished = unpublishedEarlier(settled);
-  for (const release of unpublished) console.log(`${args.path}: ${release.tag}, tagged by this run at ${release.commit} before the push, has no run that publishes it; unpublished fails naming it`);
+  for (const release of unpublished) console.log(`${args.path}: ${release.tag}, ${where(release)}, has no run that publishes it; unpublished fails naming it`);
   const refusals = [
     ...refused.map(release => refusal(release, { path: args.path, repository: args.repo, head, workflow: args.workflow })),
-    ...unpublished.map(release => earlierRefusal(release, { repository: args.repo, workflow: args.workflow })),
+    ...unpublished.map(release => earlierRefusal(release, { repository: args.repo, workflow: args.workflow, createdBranch })),
   ];
 
   const file = process.env.GITHUB_OUTPUT;

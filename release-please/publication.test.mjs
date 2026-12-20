@@ -288,6 +288,62 @@ test("the command asks nothing of the Actions API for releases at or after the p
   assert.deepEqual(requests, []);
 });
 
+// A push that creates the branch has no before. Its history's releases may
+// have been published long ago, so only the one that stands is looked up.
+test('a push that creates the branch publishes the release at its head, and leaves those it superseded', t => {
+  const { work, release } = scratch(t);
+  const both = release({ quarry: '0.2.0', core: '0.2.0' });
+  const head = release({ quarry: '0.3.0' });
+  const select = given => publication(work, { path: 'quarry', before: undefined, after: head, ...given });
+  assert.deepEqual(select(), { head, tag: 'quarry/v0.3.0', refused: [], ...NONE });
+  assert.deepEqual(select({ path: 'core' }), { head, tag: '', refused: [], earlier: [{ tag: 'core/v0.2.0', commit: both }], later: [] });
+  // One the run itself tagged is looked up as well.
+  assert.deepEqual(select({ tagged: [both, head] }), { head, tag: 'quarry/v0.3.0', refused: [], earlier: [{ tag: 'quarry/v0.2.0', commit: both }], later: [] });
+});
+
+test('a push that creates the branch looks up a release that stands before its head', t => {
+  const { work, commit, release } = scratch(t);
+  const stands = release({ quarry: '0.2.0' });
+  const head = commit('feat(quarry): y');
+  const after = release({ quarry: '0.3.0' });
+  assert.deepEqual(publication(work, { path: 'quarry', before: undefined, after: head, tagged: [after] }),
+    { head, tag: '', refused: [], earlier: [{ tag: 'quarry/v0.2.0', commit: stands }], later: [{ tag: 'quarry/v0.3.0', commit: after }] });
+
+  const prerelease = release({ quarry: '0.4.0-rc.1' });
+  const tip = commit('feat(quarry): z');
+  assert.deepEqual(publication(work, { path: 'quarry', before: undefined, after: tip }),
+    { head: tip, tag: '', refused: [{ tag: 'quarry/v0.4.0-rc.1', commit: prerelease }], ...NONE });
+});
+
+test('the command refuses a release that stands in the history a push created the branch with, unless a run published it', async t => {
+  const { commit, release, push, clone, cli } = scratch(t);
+  const stands = release({ quarry: '0.2.0' });
+  commit('feat(quarry): y');
+  const head = push();
+  let runs = [];
+  const { apiUrl } = await fakeApi(t, url => {
+    if (url.pathname.endsWith('/jobs')) return { body: { total_count: 1, jobs: [{ name: 'release-please', status: 'waiting', conclusion: null }] } };
+    return { body: { total_count: runs.length, workflow_runs: runs } };
+  });
+  const args = ['--path', 'quarry', '--pushed', `${'0'.repeat(40)}..${head}`, '--release-shas', '', '--workflow', 'release-please.yml'];
+  const select = () => cli(clone('--depth=1', '--no-tags'), args, { GITHUB_API_URL: apiUrl, GITHUB_TOKEN: 'secret' });
+
+  let run = await select();
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.equal(run.outputs.tag, '');
+  assert.equal(run.outputs.refusals, `quarry/v0.2.0 is not known to be published: it is tagged at ${stands}, in the history this push created the branch with, and it has no push run of release-please.yml. `
+    + `If the registry lacks it, publish it with gh workflow run release-please.yml -R ${REPOSITORY} --ref quarry/v0.2.0 -f tag=quarry/v0.2.0 -f publish=true, which publishes it from its tag`);
+  assert.equal(run.stdout, `quarry: the push created the branch at ${head}; of the releases its history holds, only the one .release-please-manifest.json names there is looked up\n`
+    + `quarry: no release is tagged at ${head}; nothing to publish\n`
+    + `quarry: quarry/v0.2.0, tagged at ${stands} before the push's head, has no run that publishes it; unpublished fails naming it\n`);
+
+  runs = [{ id: 7, path: '.github/workflows/release-please.yml', head_sha: stands, status: 'in_progress', conclusion: null }];
+  run = await select();
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.deepEqual(run.outputs, { tag: '', refusals: '' });
+  assert.match(run.stdout, new RegExp(`quarry/v0\\.2\\.0, tagged at ${stands} before the push's head, is run 7's to publish \\(in progress\\)\n$`));
+});
+
 test('the command writes the selection as step outputs, from a shallow clone too', async t => {
   const { base, commit, release, push, clone, cli } = scratch(t);
   push();
@@ -333,7 +389,7 @@ test('the command refuses incomplete arguments and a push outside the history', 
     [['--path', 'quarry', '--workflow', 'release-please.yml'], /give --path <release path>, --pushed/],
     [['--path', 'quarry', '--pushed', `${base}..${base}`, '--release-shas', '[]'], /give --path <release path>, --pushed <before>\.\.<after> and --workflow <file>/],
     [['--path', 'quarry', '--pushed', 'a..--output=x', '--workflow', 'release-please.yml'], /--pushed takes <before>\.\.<after>/],
-    [['--path', 'quarry', '--pushed', `${'0'.repeat(40)}..${base}`, '--workflow', 'release-please.yml'], new RegExp(`^select-publication failed: the push's before commit ${'0'.repeat(40)} is not in the history; publish each quarry release the push brought from its tag`)],
+    [['--path', 'quarry', '--pushed', `${'1'.repeat(40)}..${base}`, '--workflow', 'release-please.yml'], new RegExp(`^select-publication failed: the push's before commit ${'1'.repeat(40)} is not in the history; publish each quarry release the push brought from its tag`)],
     [['--path', 'quarry', '--pushed', `${base}..${base}`, '--release-shas', '[]', '--workflow', '.github/workflows/release-please.yml'], /--workflow takes a workflow's file name, such as release-please\.yml, not "\.github\/workflows\/release-please\.yml"/],
     [['--path', 'quarry', '--pushed', `${base}..${base}`, '--release-shas', '["abc"]', '--workflow', 'release-please.yml'], /--release-shas takes a JSON array of commit SHAs, not "\[\\"abc\\"\]"/],
   ];

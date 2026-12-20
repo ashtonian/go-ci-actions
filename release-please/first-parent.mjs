@@ -2,6 +2,8 @@
 // counts once, as its merge, though its branch commits are conventional too.
 // docs/release-please.md describes each rule.
 import { execFileSync } from 'node:child_process';
+import { fileVersions } from './file-versions.mjs';
+import { DEFAULT_MANIFEST_FILE } from './release-files.mjs';
 import { withToken } from './git-auth.mjs';
 
 const BREAKING = 'BREAKING CHANGE';
@@ -33,9 +35,10 @@ export function fetchBranchHead(repoDir, remote, branch) {
 // not itself a merge; revertedWithin, the commits a revert on the same
 // merge's branch undid, the reverts included; positionOf, each chain commit's
 // place on the chain, oldest 0; and, given the release-please config's path,
-// startOf: each release path mapped to the first chain commit whose config
-// names it.
-export function readHistory(repoDir, ref, { configFile } = {}) {
+// startOf: each release path another one held the files of, mapped to the
+// chain commit from which its changes are its own (releasePathStarts), read
+// from the config's and manifestFile's history.
+export function readHistory(repoDir, ref, { configFile, manifestFile = DEFAULT_MANIFEST_FILE } = {}) {
   const git = gitIn(repoDir);
   // A shallow clone maps nothing and would list every branch commit again.
   if (git('rev-parse', '--is-shallow-repository').trim() === 'true') {
@@ -89,46 +92,94 @@ export function readHistory(repoDir, ref, { configFile } = {}) {
   }
   const brought = new Map([...mergeOf.keys()].map(sha => [sha, messages.get(sha)]));
   const revertedWithin = revertsWithin(brought, sha => mergeOf.get(sha));
-  const startOf = configFile === undefined ? new Map() : releasePathStarts(repoDir, chain, configFile);
+  let startOf = new Map();
+  if (configFile !== undefined) {
+    const changes = [...jsonVersions(repoDir, chain, configFile, 'config'), ...jsonVersions(repoDir, chain, manifestFile, 'manifest')];
+    startOf = releasePathStarts(chain, positionOf, changes);
+  }
   return { mergeOf, messageOf, branchCommits, revertedWithin, positionOf, startOf };
 }
 
-// releasePathStarts maps each package of the release-please config to the
-// first commit of chain (oldest first) whose config names it: where it became
-// a release path. Two cat-file processes read every chain commit's config
-// blob and then each distinct version once.
-function releasePathStarts(repoDir, chain, configFile) {
-  const catFile = (args, input) => execFileSync('git', ['-C', repoDir, 'cat-file', ...args], { input, maxBuffer: 256 << 20 });
-  const isObject = line => /^[0-9a-f]+$/.test(line);
-  const blobs = catFile(['--batch-check=%(objectname)'], chain.map(sha => `${sha}:${configFile}\n`).join(''))
-    .toString('utf8').split('\n').slice(0, chain.length);
-  const versions = [...new Set(blobs.filter(isObject))];
-  const out = catFile(['--batch'], versions.map(oid => `${oid}\n`).join(''));
-  const textOf = new Map();
-  let at = 0;
-  for (const oid of versions) {
-    // Each object is "<oid> <type> <size>\n<content>\n".
-    const eol = out.indexOf(0x0a, at);
-    const size = Number(out.toString('utf8', at, eol).split(' ')[2]);
-    textOf.set(oid, out.toString('utf8', eol + 1, eol + 1 + size));
-    at = eol + 1 + size + 1;
-  }
-  const startOf = new Map();
-  let previous;
-  for (const [position, oid] of blobs.entries()) {
-    if (!isObject(oid) || oid === previous) continue;
-    previous = oid;
-    let config;
+// jsonVersions returns file's versions on chain (oldest first) as { sha,
+// [key]: the parsed file }, sha the first commit to hold each.
+function jsonVersions(repoDir, chain, file, key) {
+  return fileVersions(repoDir, chain, file).map(({ sha, text }) => {
     try {
-      config = JSON.parse(textOf.get(oid));
+      return { sha, [key]: JSON.parse(text) };
     } catch (error) {
-      throw new Error(`reading ${configFile} at ${chain[position]}: ${error.message}`);
+      throw new Error(`reading ${file} at ${sha}: ${error.message}`);
     }
-    for (const path of Object.keys(config.packages ?? {})) {
-      if (!startOf.has(path)) startOf.set(path, chain[position]);
+  });
+}
+
+// releasePathStarts maps each release path whose files another one held to
+// the chain commit after the last release of those files before it took them
+// back, by being named again or by the holder excluding it: the changes up to
+// that release shipped in it, and those after are the path's own to list.
+// changes are the release-please config's and manifest's versions on chain, as
+// { sha, config } and { sha, manifest }. A release is a commit that changes
+// the version the manifest gives the path, or the package holding its files
+// then; a manifest's first version of a package is where it starts, not a
+// release. A path whose files were never released before it took them back
+// has no start, as has a path no other held, as every path a repository's
+// first config names: no release listed their earlier changes.
+function releasePathStarts(chain, positionOf, changes) {
+  const changeAt = new Map();
+  for (const change of changes) {
+    const position = positionOf.get(change.sha);
+    changeAt.set(position, { ...changeAt.get(position), ...change });
+  }
+  const positions = [...changeAt.keys()].sort((a, b) => a - b);
+  const paths = new Set(changes.flatMap(({ config }) => Object.keys(config?.packages ?? {})));
+  const startOf = new Map();
+  for (const path of paths) {
+    let config = {};
+    let manifest = {};
+    let released;
+    let wasHeld = false;
+    for (const position of positions) {
+      const change = changeAt.get(position);
+      const before = manifest;
+      config = change.config ?? config;
+      manifest = change.manifest ?? manifest;
+      // A commit that names the path again counts its holder's version
+      // change there as the holder's own, without the path's files.
+      const holder = holderOf(path, config);
+      const held = holder !== undefined && holder !== path;
+      if (wasHeld && !held) {
+        if (released === undefined) startOf.delete(path);
+        else startOf.set(path, chain[released + 1]);
+      }
+      const releases = holder !== undefined && before[holder] !== undefined && before[holder] !== manifest[holder];
+      if (releases) released = position;
+      wasHeld = held;
     }
   }
   return startOf;
+}
+
+// holderOf returns the package of config whose releases list path's changes:
+// path itself when config names it; otherwise, as release-please splits a
+// commit, the longest other package path lies in, unless that one excludes it,
+// and the root package for a path no other holds, unless the root excludes
+// it. An exclude-paths of the config's own is the default of each package that
+// sets none.
+function holderOf(path, config) {
+  const packages = config.packages ?? {};
+  if (packages[path] !== undefined) return path;
+  const excludes = settings => (settings['exclude-paths'] ?? config['exclude-paths'] ?? []).some(exclude => liesIn(path, exclude));
+  const containing = Object.keys(packages).filter(other => other !== '.' && liesIn(path, other));
+  const longest = containing.sort((a, b) => b.length - a.length)[0];
+  if (longest !== undefined) return excludes(packages[longest]) ? undefined : longest;
+  const root = packages['.'];
+  if (root === undefined || excludes(root)) return undefined;
+  return '.';
+}
+
+// liesIn reports whether path is directory or below it; '.' is the root.
+function liesIn(path, directory) {
+  const within = directory.replace(/^\/|\/$/g, '');
+  return within === '.' || path === within || path.startsWith(`${within}/`);
 }
 
 // revertsWithin returns the commits of messageOf (sha to message) that a
