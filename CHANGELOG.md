@@ -3,6 +3,57 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.16.0
+
+- **release-please:** a release path whose files no other release path held
+  lists its changes from before the config named it, as far back as
+  release-please reads. A repository whose history is older than its
+  release-please configuration lost those entries from its first release. A
+  module split out of another still lists nothing from before the split. Only a
+  path with no release yet can gain entries: set `bootstrap-sha` or
+  `last-release-sha` where its first release should stop.
+- **release-please:** `check-release-sums` and `select-publication` take a push
+  that creates the branch. Its all-zero `before` failed both (exit 2), so the
+  release workflow skipped CI on a new repository's first push. They now cover
+  the releases that stand at the push's head: each version the manifest names
+  has its go.mod checksums checked at the commit that released it, the release
+  tagged at the head is selected, and one tagged before it is refused unless a
+  run of the release workflow published it. A `before` the history lacks, as
+  after a force push, still fails.
+- **release-please:** `release-merge.mjs` refuses, dry run included, unless CI
+  passed for what it releases: a run of the CI workflow on the release PR's
+  head, else CI on the commit it is built on, where the release workflow's run
+  counts by its CI job alone. Merging tags Go modules before the push's own CI
+  runs, and a published version can't be taken back. A repository whose CI is
+  not a workflow `ci.yml` and a release workflow job `ci` must pass
+  `--ci-workflow` and `--ci-job`, or every merge is refused. `--skip-ci-check`
+  merges without CI. The release PR check reports CI's result and fails nothing
+  on it.
+
+## v1.15.0
+
+- **release-please:** a new action that runs release-please with first-parent
+  release notes, linked Go module versions and go.work.sum in the release PR,
+  and the checks around a release (`command`: `release`, `release-pr`,
+  `check-commits`, `check-config`, `check-release-sums`,
+  `select-publication`, `check-published`). It installs release-please 17.12.0
+  from its own lockfile with `npm ci --ignore-scripts`, and passes each tool
+  the token its command needs and only the variables of the job's environment
+  it names exactly, no `GITHUB_*`, `RUNNER_*` or `GIT_*` wildcard among them,
+  so no other secret in the job reaches release-please's dependencies. The
+  commands that install it refuse a checkout that keeps the credentials
+  `actions/checkout` persists; set `persist-credentials: false`. It runs on
+  Linux and macOS runners and refuses Windows. A root
+  module tagged `v<version>` releases in a linked group by the `component` its
+  config sets, which release-please's own `linked-versions` plugin cannot do
+  ([googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),
+  unmerged). `check-config` checks a repository's
+  release-please configuration and the files a release moves before a release
+  depends on them. See [docs/release-please.md](docs/release-please.md).
+- **private-references:** a new action that fails when a tracked file names
+  private code, by patterns kept in a secret, reporting `path:line` or a
+  path's position and never the pattern or the text it matched.
+
 ## v1.14.1
 
 - **artifacts:** mask the endpoint's host name as well as the secret's value.

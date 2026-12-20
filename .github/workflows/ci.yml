@@ -46,9 +46,10 @@ jobs:
         with:
           jobs: |
             {
-              "smoke": ["**/*.cjs", "**/*.py", "**/action.yml", "package.json", "test/**", "fixtures/**"],
+              "smoke": ["**/*.cjs", "**/*.py", "**/action.yml", ".github/dependabot.yml", "package.json", "test/**", "fixtures/**"],
               "verify": ["action.yml", "_identity/**", "_lifecycle/**", "lib/cache.cjs", "lib/manifests.cjs", "lib/policy.cjs", "fixtures/**"],
               "npm-registry": ["npm-registry/**", "lib/policy.cjs"],
+              "release-please": ["release-please/**", "lib/policy.cjs"],
               "test-results": ["action.yml", "_test-inputs/**", "lib/mtimes.cjs", "lib/policy.cjs", "fixtures/**"]
             }
           shared: |
@@ -76,7 +77,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - uses: ./
@@ -90,6 +91,32 @@ jobs:
         run: python3 -m unittest discover -s test -p acceptance_test.py
       - name: Runner label check
         run: python3 -m unittest discover -s test -p runner_labels_test.py
+      - name: Private reference check
+        run: python3 -m unittest discover -s test -p private_references_test.py
+      # The packaged action over this repository: a pattern no tracked line
+      # matches passes, and one this step's own text matches fails.
+      - uses: ./private-references
+        with:
+          patterns: "^no tracked line starts so:[x]{3}$"
+      - id: private-hit
+        continue-on-error: true
+        uses: ./private-references
+        with:
+          patterns: "private-references-smoke"
+      - name: The packaged check fails on a match
+        env:
+          OUTCOME: ${{ steps.private-hit.outcome }}
+        run: test "$OUTCOME" = failure
+      - name: The check reports a match by place, exit 1, and never the pattern
+        env:
+          PRIVATE_REFERENCE_PATTERNS: "private-references-smoke"
+        run: |
+          status=0
+          python3 -B lib/private_references.py 2>"$RUNNER_TEMP/private-references.err" || status=$?
+          cat "$RUNNER_TEMP/private-references.err"
+          test "$status" -eq 1
+          grep -q '^\.github/workflows/ci\.yml:[0-9]*: names private code$' "$RUNNER_TEMP/private-references.err"
+          if grep -q 'private-references-smoke' "$RUNNER_TEMP/private-references.err"; then exit 1; fi
       # This repository's own workflows, against the runner label service
       # when the runner names one; it warns and passes when none answers.
       - name: Check this repository's runner labels
@@ -652,11 +679,60 @@ jobs:
           test "$REMOTE_BUILD_HIT" != true
           test "$PROXY_BUILD_HIT" = true
           test "$PROXY_MODULES_HIT" != true
+  # The release-please action's tools and step (release-please/), then the
+  # packaged action's configuration check over a Go workspace that releases
+  # a linked group, installed from the action's own lockfile.
+  release-please:
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"release-please"')
+    runs-on: arc-go-ci-actions
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - uses: ./npm-registry
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: release-please
+      - run: npm test
+        working-directory: release-please
+      - name: Lay out the workspace fixture as a repository
+        run: |
+          git init -q .release-please-smoke
+          bash release-please/testdata/lay-out-workspace.sh .release-please-smoke
+      - uses: ./release-please
+        with:
+          command: check-config
+          path: .release-please-smoke
+      # The same files in a clone actions/checkout left its credentials in,
+      # which the action refuses. Last, so that no step running release-please's
+      # dependencies before it has the job's token on disk.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .release-please-credentials
+          persist-credentials: true
+      - name: Lay out the same files in that clone
+        run: |
+          git -C .release-please-credentials rm -rq .
+          bash release-please/testdata/lay-out-workspace.sh .release-please-credentials
+      - id: credentials
+        continue-on-error: true
+        uses: ./release-please
+        with:
+          command: check-config
+          path: .release-please-credentials
+      - name: The clone with credentials was refused
+        env:
+          OUTCOME: ${{ steps.credentials.outcome }}
+        run: test "$OUTCOME" = failure
   # A pull request (or a run dispatched on its branch) whose selected jobs
   # passed records a receipt for the tree it tested; the push of that tree
   # then skips them (scope job).
   accepted:
-    needs: [scope, smoke, verify, npm-registry, test-results]
+    needs: [scope, smoke, verify, npm-registry, test-results, release-please]
     if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.scope.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: arc-go-ci-actions
     timeout-minutes: 5

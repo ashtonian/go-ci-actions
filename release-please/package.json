@@ -1,0 +1,16 @@
+{
+  "name": "go-ci-actions-release-please",
+  "private": true,
+  "description": "release-please with first-parent release notes, and the checks around a release, as the release-please action runs them",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "release-please": "17.12.0"
+  },
+  "license": "MIT"
+}

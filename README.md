@@ -968,7 +968,9 @@ workspaces without Git and work trees outside the workspace are left alone.
 The test-results contract runs `go test` on a fixture that reads `testdata`:
 the result recorded in one checkout replays as `(cached)` in a fresh checkout
 of the same content, misses with checkout times, and re-executes and fails
-after a same-size fixture edit. No npm dependencies. `test/acceptance_test.py`
+after a same-size fixture edit. The root package has no npm dependencies;
+`release-please/` installs release-please from its own lockfile.
+`test/acceptance_test.py`
 (`python3 -m unittest discover -s test -p acceptance_test.py`) checks that a
 receipt is recorded only for a same-repository pull request merge commit with
 no failed or cancelled job and names nothing but that commit, and that verify
@@ -983,7 +985,13 @@ it.
 `test/runner_labels_test.py` covers every place a workflow names a runner, the
 scoped and per-scope label files, and that a missing, failing or malformed
 service passes with a warning while a definitive list fails; the smoke job
-runs it too. The history tests cover already-passed's decision over earlier runs and the
+runs it too. `test/private_references_test.py` covers case-insensitive
+extended patterns over tracked text, a path reported by its position and
+never its name, binary and untracked files skipped, and every way to run
+without patterns failing closed; the smoke job runs it and the packaged action
+over this repository. The release-please job installs `release-please/` from
+its lockfile and runs its tests (`npm test` there), then the packaged action's
+`check-config` over a recorded Go workspace. The history tests cover already-passed's decision over earlier runs and the
 packaged action against a stub API. The buildx-cache tests cover the tag per
 ref and platform, the GitHub-cache fallback, input validation, and the
 packaged action refusing a multi-platform cache on a two-node builder. The scope tests cover globs, Go package
@@ -998,8 +1006,8 @@ PATH, so the smoke job runs them after setup; outside Actions they skip without
 Go.
 
 The Action contract dogfoods both: its scope job selects smoke (code and
-tests), verify (the cache contract jobs it aggregates) and npm-registry from
-the changed paths, a change to ci.yml runs everything, and documentation-only
+tests), verify (the cache contract jobs it aggregates), npm-registry and
+release-please from the changed paths, a change to ci.yml runs everything, and documentation-only
 changes run nothing. Pull requests record a receipt; the merge push reuses it.
 workflow_dispatch runs everything.
 
@@ -1011,6 +1019,82 @@ changes; do not infer a speedup from unrelated repositories.
 
 The fresh job-isolated cache approach is described in
 [CloudX's article](https://www.cloudx.ai/posts/setup-go).
+
+## Private references
+
+`ashtonian/go-ci-actions/private-references@FULL_COMMIT_SHA` fails when a
+tracked file of a public repository names private code, in its text or its
+path. The patterns name what they guard, so they live in an Actions secret,
+never in the repository, and the check never prints them or the text they
+matched: a matching line is reported as `path:line`, and a matching path by
+its position in `git ls-files` (`tracked path #N`, or `tracked path #N:line`
+for a line in it).
+
+```yaml
+      - uses: actions/checkout@<sha>
+        with: {persist-credentials: false}
+      - uses: ashtonian/go-ci-actions/private-references@FULL_COMMIT_SHA
+        with:
+          patterns: ${{ secrets.PRIVATE_REFERENCE_PATTERNS }}
+```
+
+Inputs: `patterns` (required), one POSIX extended regular expression per line
+(`git grep -E`), matched case-insensitively, with blank lines and lines
+starting with `#` ignored; `path` (`.`), the checkout whose repository's
+tracked files are checked. Binary files (`git grep -I`) and untracked files
+are not read. Permissions: the checkout's `contents: read`. Python 3.9+ and
+git.
+
+| Exit | Meaning | What to do |
+|---|---|---|
+| 0 | No tracked line or path matches | Nothing |
+| 1 | Each match is listed as `path:line` or `tracked path #N` | Describe the code generically ("a downstream consumer"). Find `tracked path #N` with `git ls-files -z \| tr '\0' '\n' \| sed -n Np` |
+| 2 | No patterns (the secret is unset or empty, or holds only comments), a pattern git rejects, or the directory is not in a repository | Set the secret; git's own message is withheld because it can quote a pattern, so test a new pattern locally |
+
+A pull request from a fork gets no secrets, so the step fails there; run it
+only where the secret is available. Locally, pass a file of the same patterns
+from the repository's directory:
+`python3 <go-ci-actions checkout>/lib/private_references.py patterns-file`.
+Replace the secret to change the patterns
+(`gh secret set PRIVATE_REFERENCE_PATTERNS -R owner/name < patterns-file`).
+
+## Release Please
+
+`ashtonian/go-ci-actions/release-please@FULL_COMMIT_SHA` runs release-please
+for a Go monorepo with release notes read from the first-parent history, linked
+module versions (a root module tagged `v<version>` among them) whose pins in
+go.mod, go.work and Go constants move together,
+and the go.work.sum lines a release needs written into the release PR. The
+same action runs the checks around a release: the pull request's commit
+messages, the configuration, each release commit's go.work.sum, and which
+release a push's run publishes to npm. `command` selects one of `release`,
+`release-pr`, `check-commits`, `check-config`, `check-release-sums`,
+`select-publication` and `check-published`.
+
+```yaml
+      - uses: actions/checkout@<sha>
+        with: {persist-credentials: false}
+      - id: release
+        uses: ashtonian/go-ci-actions/release-please@FULL_COMMIT_SHA
+        with:
+          command: release
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+```
+
+The action installs release-please from `release-please/package-lock.json`
+with `npm ci --ignore-scripts`, never from the consumer's lockfile, and gives
+each tool the token its command needs and only the variables of the job's
+environment it names exactly (what node, npm and git need, the runner's proxy
+and certificates, and the six `GITHUB_*` values the tools read), so no other
+secret reaches release-please's dependencies. The commands that install it
+refuse a checkout that keeps its credentials, so check out with
+`persist-credentials: false`. It runs on Linux and macOS runners and refuses
+Windows. Outputs: `releases-created`,
+`paths-released`, `release-shas`, `prs-created`, `pr`, `prs`, `tag` and
+`refusals`. [docs/release-please.md](docs/release-please.md) describes the
+commands, the release and release PR workflows a repository runs them from,
+the configuration they need, the local release PR check and merge, and the
+operations entries for each failure.
 
 ## Workflow artifacts
 

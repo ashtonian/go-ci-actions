@@ -1,0 +1,20 @@
+name: private-references
+description: >-
+  Fail when a tracked file names private code, in its text or its path, by
+  patterns kept in a secret: reports path:line, or a path's position in git
+  ls-files, never the pattern or the text it matched.
+inputs:
+  patterns:
+    description: "The patterns, from an Actions secret: one POSIX extended regular expression (git grep -E) per line, matched case-insensitively; blank lines and lines starting with # are ignored. Empty fails, so a run without the secret never passes."
+    required: true
+  path:
+    description: "The checkout's directory under the workspace, as actions/checkout's path; its repository's tracked files are checked."
+    default: "."
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        PRIVATE_REFERENCE_PATTERNS: ${{ inputs.patterns }}
+      run: python3 -B "$GITHUB_ACTION_PATH/../lib/private_references.py"
