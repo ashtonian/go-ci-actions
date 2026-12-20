@@ -28,7 +28,7 @@ runs:
       run: python3 "$GITHUB_ACTION_PATH/export.py"
     - name: Store record
       if: steps.export.outputs.path != ''
-      uses: ashtonian/go-ci-actions/upload-artifact@07fbac1477e5c6befebba17cb7326daff639ff25 # v1.3.0
+      uses: $/upload-artifact
       with:
         endpoint: ${{ inputs.endpoint }}
         name: ${{ steps.export.outputs.name }}
