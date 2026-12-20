@@ -94,6 +94,26 @@ def history_workflow():
     return workflow_file("history-workflow", name) if name else None
 
 
+def history_jobs():
+    """The history workflow's job IDs whose jobs decide whether its run is green, one per line, or None."""
+    names = [line.strip() for line in artifact.input_value("history-jobs").splitlines()
+             if line.strip() and not line.strip().startswith("#")]
+    if not names:
+        return None
+    invalid = [name for name in names if not JOB_ID.fullmatch(name)]
+    if invalid:
+        raise ValueError("history-jobs must name job IDs, one per line: " + ", ".join(invalid))
+    return sorted(set(names))
+
+
+def check_defined(path, names):
+    """Refuse a history-jobs ID the workflow at path does not define, which would leave every run red."""
+    defined = workflow_outline.job_name_patterns(Path(path).read_text(encoding="utf-8"))
+    unknown = [name for name in names if name not in defined]
+    if unknown:
+        raise ValueError(f"history-jobs names IDs {Path(path).name} does not define: " + ", ".join(unknown))
+
+
 def variables_digest():
     raw = artifact.input_value("variables").strip() or "{}"
     variables = json.loads(raw)
@@ -294,13 +314,29 @@ class NoReuse(Exception):
     """The evidence does not serve this push; the message says why."""
 
 
-def green_runs(api, workflow, sha, branch, repository, run_id):
-    """Successful trunk runs of the workflow on the branch at sha, other than this run."""
+def green_run(api, workflow, sha, branch, repository, run_id, jobs=None):
+    """The newest green trunk run of the workflow on the branch at sha, other than this run, or None.
+
+    Green is a run whose conclusion is success; with jobs (history-jobs), a
+    completed run whose latest attempt passed each of those job IDs
+    (job_results), whatever its other jobs did.
+    """
     runs = api.get(f"actions/workflows/{urllib.parse.quote(Path(workflow).name)}/runs",
-                   head_sha=sha, branch=branch, status="success", per_page=100)["workflow_runs"]
-    return [run for run in runs if run.get("head_sha") == sha and run.get("conclusion") == "success"
-            and run.get("head_branch") == branch and run.get("event") in TRUNK_EVENTS
-            and (run.get("repository") or {}).get("full_name") == repository and str(run.get("id")) != run_id]
+                   head_sha=sha, branch=branch, status="success" if jobs is None else "completed",
+                   per_page=100)["workflow_runs"]
+    trunk = [run for run in runs if run.get("head_sha") == sha
+             and run.get("head_branch") == branch and run.get("event") in TRUNK_EVENTS
+             and (run.get("repository") or {}).get("full_name") == repository and str(run.get("id")) != run_id]
+    if jobs is None:
+        return next((run for run in trunk if run.get("conclusion") == "success"), None)
+    patterns = workflow_outline.job_name_patterns(Path(workflow).read_text(encoding="utf-8"))
+    for run in trunk:
+        if run.get("status") != "completed":
+            continue
+        passed, _ = job_results(run_jobs(api, run), patterns)
+        if all(passed.get(job) for job in jobs):
+            return run
+    return None
 
 
 def scope_base():
@@ -390,6 +426,9 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
     parent_selections = job_selections("parent-selections")
     max_age = max_age_hours() * 3600
     history = history_workflow()
+    history_job_ids = history_jobs()
+    if history_job_ids is not None:
+        check_defined(history or workflow_path(env), history_job_ids)
     if env.get("GITHUB_EVENT_NAME") != "push":
         return Verdict(False, "only a push reuses pull request validation")
     green_base = None
@@ -423,11 +462,13 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         if required is not None:
             checked = base if selections is not None else before
         if checked:
-            green_base = bool(green_runs(api, history, checked, branch, repository, env.get("GITHUB_RUN_ID", "")))
+            green = green_run(api, history, checked, branch, repository, env.get("GITHUB_RUN_ID", ""), history_job_ids)
+            green_base = green is not None
             if not green_base:
                 what = f"the scope's base {checked}" if selections is not None \
                     else f"the merge's parent {checked} (no selections given)"
-                return Verdict(False, f"{what} has no green run of {Path(history).name}: "
+                passing = f" that passed {', '.join(history_job_ids)}" if history_job_ids else ""
+                return Verdict(False, f"{what} has no green run of {Path(history).name}{passing}: "
                                "the push runs its scoped checks", False)
         runs = api.get(f"actions/workflows/{urllib.parse.quote(Path(workflow).name)}/runs",
                        head_sha=head, per_page=100)["workflow_runs"]

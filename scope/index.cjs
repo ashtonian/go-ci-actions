@@ -4,9 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {input, output} = require('../lib/policy.cjs');
-const {github, workflowFile} = require('../lib/history.cjs');
-const {SHA, decideBase, describeBuild, jobSelections, lines, matcher, parseBuilds, parseConfig, parseOwners, selectJobs,
-  workflowJobs} = require('../lib/scope.cjs');
+const {github, latestJobs, passedJobs, workflowFile} = require('../lib/history.cjs');
+const {SHA, decideBase, describeBuild, historyJobs, jobSelections, lines, matcher, parseBuilds, parseConfig, parseOwners,
+  selectJobs, workflowJobNames, workflowJobs} = require('../lib/scope.cjs');
 const {CLOSURE_FIELDS, LIST_FIELDS, affectedPackages, binaryClosure, byModule, importArgs, parseStream, rootDirs} =
   require('../lib/goaffected.cjs');
 const GIT_TIMEOUT_MS = 120000;
@@ -174,14 +174,30 @@ async function main() {
   const defined = workflowJobs(fs.readFileSync(path.join(repo, '.github', 'workflows', jobsWorkflow), 'utf8'));
   const unknown = config.jobs.map(job => job.id).filter(id => !defined.has(id));
   if (unknown.length) throw new Error('jobs names IDs ' + jobsWorkflow + ' does not define: ' + unknown.join(', '));
+  // With history-jobs, a run of workflow is green when those jobs passed in
+  // its latest attempt, whatever its other jobs (tagging, publishing) did.
+  const historyIds = historyJobs(input('history-jobs'));
+  const historyNames = historyIds.length ? workflowJobNames(fs.readFileSync(path.join(repo, '.github', 'workflows', workflow), 'utf8')) : null;
+  const undefinedIds = historyIds.filter(id => !historyNames.has(id));
+  if (undefinedIds.length) throw new Error('history-jobs names IDs ' + workflow + ' does not define: ' + undefinedIds.join(', '));
+  const byJobs = file => historyIds.length > 0 && file === workflow;
+  const isGreen = async (file, run) => {
+    if (!byJobs(file)) return run.conclusion === 'success';
+    if (run.status !== 'completed') return false;
+    const passed = passedJobs(await latestJobs(get, run), historyNames);
+    return historyIds.every(id => passed.get(id) === true);
+  };
   const head = headCommit(repo);
   const runsOf = async (file, branch) => (await get('actions/workflows/' + encodeURIComponent(file) + '/runs',
-    {branch, status: 'success', exclude_pull_requests: 'true', per_page: String(lookback)})).workflow_runs;
+    {branch, status: byJobs(file) ? 'completed' : 'success', exclude_pull_requests: 'true',
+      per_page: String(lookback)})).workflow_runs;
   let decision;
   try {
     decision = await decideBase({eventName: env.GITHUB_EVENT_NAME, payload, env, head, forceFull,
       fullLabel: input('full-label'),
-      greenRuns: async branch => runsOf(workflow, branch), scheduledRuns: async branch => runsOf(workflowFile(env), branch)});
+      greenRuns: async branch => runsOf(workflow, branch), green: run => isGreen(workflow, run),
+      scheduledRuns: async branch => runsOf(workflowFile(env), branch),
+      scheduledGreen: run => isGreen(workflowFile(env), run)});
   } catch (error) {
     decision = {full: true, reason: 'run history unavailable (' + error.message + ')'};
     console.log('::warning::' + decision.reason + '; every job runs');
