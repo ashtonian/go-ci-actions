@@ -404,7 +404,13 @@ changed".
   a push ran the scope measured from an earlier base and a schedule ran
   everything, while a `workflow_dispatch` can narrow its work through inputs
   the scope never sees (a fast-runner dispatch), so a green one is no base.
-  acceptance's green-base check counts the same runs. A push run must not
+  acceptance's green-base check counts the same runs. A history workflow
+  that runs more than the checks, such as a release pipeline that calls the
+  CI workflow and then tags or publishes, names its checking jobs in
+  `history-jobs`: a run is then green when, in its latest attempt, every job
+  each of those IDs shows (`name`, `name (variant)`, `name / job`) succeeded
+  or was skipped and at least one succeeded, whatever its other jobs did or
+  however the run concluded. A push run must not
   narrow its jobs by anything but the scope's outputs, or this induction
   breaks. A shallow checkout is enough: the base commit is
   fetched with the job token when it is missing.
@@ -542,7 +548,14 @@ default `workflow`. A reusable workflow that scopes its own jobs while its
 caller's runs are the trunk history leaves `workflow` empty and names itself
 here; one whose own runs are the history, called by a release, sets
 `workflow` to itself instead),
-`lookback` (20, 1-100), `path` (`.`: the checkout's directory under the
+`history-jobs` (job IDs of `workflow`, one per line, whose jobs decide
+whether its run is green; default empty, the run's conclusion; an ID
+`workflow` does not define fails the step. It lists the newest `lookback`
+completed runs instead of successful ones and adds one jobs listing per run
+that qualifies, `GET actions/runs/<id>/jobs?filter=latest`, newest first
+until one is green; a listing that fails runs everything with a warning, as
+a run-history error does), `lookback` (20, 1-100), `path`
+(`.`: the checkout's directory under the
 workspace, as actions/checkout's `path`; git runs there and the workflow
 files, every glob, `files` and `go-directory` are relative to it, so a
 repository whose go.mod replaces siblings such as `../lib` can be checked out
@@ -585,7 +598,8 @@ When a job ran that should not have, or the other way round, read the scope
 step's log: each job line names the file or package that selected it, and
 `reason` and `go-reason` say what the change was measured from and why the Go
 scope widened. A push that runs everything with `no green run of this workflow`
-has no successful run within `lookback`; one with `diff against <sha> is
+has no successful run within `lookback`, or with `history-jobs` none whose
+named jobs all passed; one with `diff against <sha> is
 unavailable` could not fetch that commit (force-pushed away, or a token without
 `contents: read`).
 
@@ -618,7 +632,8 @@ same workflow file over it again repeats work whose result is known.
      (`before`);
   2. `base` (the scope's base) has a successful push or schedule run on the
      default branch of the same workflow file, or of `history-workflow` when
-     set (`green_base`);
+     set (`green_base`); with `history-jobs`, a completed one whose named
+     jobs passed, as scope judges it;
   3. the latest validation run (pull_request or workflow_dispatch, from this
      repository) of that workflow for the merge's second parent completed
      successfully and was last updated within `max-age-hours` (168, the
@@ -757,7 +772,11 @@ the default branch and calls it (`push.yml` calling `ci.yml`), the push
 workflow's runs are the trunk history: the scope in `ci.yml` takes
 `workflow: push.yml` and `jobs-workflow: ci.yml`, and verify takes
 `workflow: ci.yml` and `history-workflow: push.yml`, so `base` is green when
-a `push.yml` run, and the `ci.yml` it called, passed on it.
+a `push.yml` run, and the `ci.yml` it called, passed on it. When `push.yml`
+also tags or publishes, a failure there (a registry outage, a replaced job
+in a concurrency group) makes its run red although every check passed: both
+steps then set `history-jobs: ci`, the ID of the job that calls `ci.yml`, so
+only its jobs decide.
 
 Inputs: `mode` (`record` or `verify`, required), `results` (record:
 `toJSON(needs)`), `path` (`.`, the checkout's directory, as for scope),
@@ -769,7 +788,9 @@ receipts, default the running workflow; a workflow called with
 `workflow_call` sees its caller's file, so it names its own, for example
 `ci.yml`), `history-workflow` (verify: the workflow file whose successful
 push or schedule runs on the default branch show `base` green; default
-`workflow`), `name` (`acceptance`), `max-age-hours` (`168`, at most the
+`workflow`), `history-jobs` (verify: job IDs of the history workflow, one per
+line, whose jobs decide whether its run is green, as for scope; an ID it
+does not define fails the step), `name` (`acceptance`), `max-age-hours` (`168`, at most the
 receipts' retention), `token` (`github.token`; verify needs `actions: read`
 and `contents: read`) and `endpoint` (default `CI_ARTIFACT_ENDPOINT`). Both
 modes need the commit checked out (a shallow clone is enough), `id-token:
@@ -788,7 +809,11 @@ verify job `contents: read`. A caller that derives its own selections
 computes `parent-selections` from the scope's `parent-files`.
 
 Lookups share a 100-second deadline, with 10-second API timeouts, a 4 MiB API
-document limit, a 128 KiB receipt limit and at most 1,000 jobs per run. When
+document limit, a 128 KiB receipt limit and at most 1,000 jobs per run.
+`history-jobs` changes the green-base lookup from successful runs to
+completed ones and adds one jobs listing per run on `base` (`GET
+actions/runs/<id>/jobs?filter=latest`, 100 a page), newest first until one
+is green; a jobs listing that fails reuses nothing. When
 reuse unexpectedly stops, read `reason` in the push run's acceptance step:
 
 - `no pull request or dispatched run validated <sha>`: the merge was not a
@@ -812,7 +837,9 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
 - `has no green run of <file>`: the scope's base did not pass that workflow
   (re-run its trunk run, or wait for the next push). If `<file>` runs only on
   pull requests, it never has one: set `history-workflow` to the workflow
-  that runs it on every push.
+  that runs it on every push. `that passed <ids>` adds that `history-jobs`
+  judged the runs: one of those IDs' jobs failed, was cancelled or skipped,
+  or the run had not completed.
 - `the receipt does not match this push (<fields>)`: a receipt from another
   workflow, variables digest or attempt, or an older receipt version.
 - `acceptance evidence unavailable`: names the API or gateway error.
@@ -997,8 +1024,10 @@ ref and platform, the GitHub-cache fallback, input validation, and the
 packaged action refusing a multi-platform cache on a two-node builder. The scope tests cover globs, Go package
 patterns, configuration errors, each event's base, job selection, and the
 packaged action over real shallow clones (a pull request merge whose base it
-fetches, a push against a stubbed green run, every fallback to a full run, and
-Go jobs narrowed to affected packages). The affected-package tests run real
+fetches, a push against a stubbed green run, every fallback to a full run,
+Go jobs narrowed to affected packages, and history runs judged by
+`history-jobs`: a run failed outside the named jobs, a named job failed,
+cancelled or skipped, a rerun that passed, and an undefined ID). The affected-package tests run real
 `go list` over a three-module workspace: reverse dependencies across modules
 and through external tests, testdata and embedded files, build tags, packages
 that fail to load, and every case that affects every package. They need Go on

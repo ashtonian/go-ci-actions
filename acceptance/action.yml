@@ -31,6 +31,9 @@ inputs:
   history-workflow:
     description: "verify: workflow file whose successful push or schedule runs on the default branch prove base green. Empty is workflow; a workflow that runs only on pull requests names the one that runs it on every push."
     default: ""
+  history-jobs:
+    description: "verify: job IDs of history-workflow, one per line, whose jobs decide whether its run proves base green, as scope's history-jobs judges them. Empty is the run's conclusion."
+    default: ""
   path:
     description: "The checkout's directory under the workspace, as actions/checkout's path; the commit is read there."
     default: "."
@@ -75,6 +78,7 @@ runs:
         INPUT_VARIABLES: ${{ inputs.variables }}
         INPUT_WORKFLOW: ${{ inputs.workflow }}
         INPUT_HISTORY_WORKFLOW: ${{ inputs.history-workflow }}
+        INPUT_HISTORY_JOBS: ${{ inputs.history-jobs }}
         INPUT_NAME: ${{ inputs.name }}
         INPUT_MAX_AGE_HOURS: ${{ inputs.max-age-hours }}
         INPUT_ENDPOINT: ${{ inputs.endpoint }}

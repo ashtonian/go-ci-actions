@@ -117,8 +117,9 @@ class FakeAPI:
             jobs = self.jobs.get(int(path.split("/")[2]), [])
             page, size = query.get("page", 1), query.get("per_page", 100)
             return {"total_count": len(jobs), "jobs": jobs[(page - 1) * size:page * size]}
-        # The green-run lookups ask for successful runs; the validation lookup does not.
-        if query.get("status") == "success":
+        # The green-run lookups ask for successful runs, or completed ones
+        # under history-jobs; the validation lookup asks for neither.
+        if query.get("status") in ("success", "completed"):
             return {"workflow_runs": self.trunk.get(path, []) if isinstance(self.trunk, dict) else self.trunk}
         return {"workflow_runs": self.runs}
 
@@ -141,7 +142,7 @@ class Harness(unittest.TestCase):
         # Every input the action passes, an unset one as empty, so every test
         # below runs with history-workflow unset unless it sets it.
         self.inputs = {"INPUT_VARIABLES": json.dumps({"MACOS_CI": "off"}), "INPUT_WORKFLOW": "", "INPUT_NAME": "",
-                       "INPUT_MAX_AGE_HOURS": "", "INPUT_HISTORY_WORKFLOW": "",
+                       "INPUT_MAX_AGE_HOURS": "", "INPUT_HISTORY_WORKFLOW": "", "INPUT_HISTORY_JOBS": "",
                        "INPUT_RESULTS": json.dumps({"lint": {"result": "success"}, "test": {"result": "success"}})}
         # A scoped caller: the push requires lint and test, measured from the
         # merge's parent (the last green run), and both check everything.
@@ -701,6 +702,89 @@ class NamedJobTests(Harness):
         self.assertFalse(reused, reason)
         self.assertEqual(self.verdict.remaining, ["lint", "test"])
         self.assertIn("job names the run cannot tell apart", reason)
+
+
+PIPELINE = """on: push
+jobs:
+  release:
+    runs-on: ubuntu-latest
+  ci:
+    uses: ./.github/workflows/ci.yml
+  publish:
+    runs-on: ubuntu-latest
+"""
+
+
+class HistoryJobsTests(Harness):
+    """trunk.yml runs on every push to main: it tags, calls ci.yml as ci, and publishes."""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / ".github" / "workflows" / "trunk.yml").write_text(PIPELINE)
+        patcher = patch.dict(os.environ, {"INPUT_HISTORY_WORKFLOW": "trunk.yml", "INPUT_HISTORY_JOBS": "ci\n"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def judge(self, run, jobs):
+        trunk = {"actions/workflows/trunk.yml/runs": [self.trunk_run(**run)]}
+        return self.verify(trunk=trunk, jobs={**self.jobs, 30: [job(name, conclusion) for name, conclusion in jobs]})
+
+    def test_a_history_run_is_green_by_its_named_jobs(self):
+        cases = [
+            ("a run failed or cancelled by a job outside the named IDs while they passed", {"conclusion": "cancelled"},
+             [("release", "success"), ("ci / lint", "success"), ("ci / test (go 1.26)", "success"),
+              ("ci / test (go 1.25)", "success"), ("ci / image", "skipped"), ("publish", "failure")], True),
+            ("a named job that failed", {"conclusion": "failure"},
+             [("release", "success"), ("ci / lint", "success"), ("ci / test (go 1.25)", "failure")], False),
+            ("a named job that was cancelled", {"conclusion": "cancelled"},
+             [("ci / lint", "success"), ("ci / test (go 1.25)", "cancelled")], False),
+            ("a named caller job that was skipped, so none of its called jobs ran", {},
+             [("release", "success"), ("ci", "skipped"), ("publish", "success")], False),
+            ("a rerun attempt that passed, the run still failed by its publish", {"conclusion": "failure", "run_attempt": 2},
+             [("ci / lint", "success"), ("ci / test (go 1.25)", "success"), ("publish", "failure")], True),
+            ("a run still in progress", {"status": "in_progress", "conclusion": None}, [("ci / lint", "success")], False),
+        ]
+        for name, run, jobs, green in cases:
+            with self.subTest(name):
+                (reused, reason), api = self.judge(run, jobs)
+                self.assertIs(self.verdict.green_base, green, reason)
+                self.assertEqual(reused, green, reason)
+                self.assertEqual(api.calls[0], ("actions/workflows/trunk.yml/runs",
+                                                {"head_sha": self.fixture.base, "branch": "main", "status": "completed",
+                                                 "per_page": 100}))
+                listed = [call for call in api.calls if call[0] == "actions/runs/30/jobs"]
+                expected = [] if run.get("status") == "in_progress" else \
+                    [("actions/runs/30/jobs", {"filter": "latest", "per_page": 100, "page": 1})]
+                self.assertEqual(listed, expected)
+                if not green:
+                    self.assertIn(f"has no green run of trunk.yml that passed ci", reason)
+
+    def test_an_id_the_history_workflow_does_not_define_fails_the_step(self):
+        for event in ("push", "pull_request"):
+            with self.subTest(event), patch.dict(os.environ, {"INPUT_HISTORY_JOBS": "ci\ntest\n"}), \
+                    self.assertRaisesRegex(ValueError, "^history-jobs names IDs trunk.yml does not define: test$"):
+                self.verify(env=self.push_env() if event == "push" else self.pull_env())
+        # Without history-workflow the IDs are the receipts' workflow's.
+        with patch.dict(os.environ, {"INPUT_HISTORY_WORKFLOW": "", "INPUT_HISTORY_JOBS": "release"}), \
+                self.assertRaisesRegex(ValueError, "^history-jobs names IDs ci.yml does not define: release$"):
+            self.verify()
+        with patch.dict(os.environ, {"INPUT_HISTORY_JOBS": "ci, publish"}), \
+                self.assertRaisesRegex(ValueError, "^history-jobs must name job IDs, one per line: ci, publish$"):
+            self.verify()
+
+    def test_a_jobs_listing_github_does_not_answer_reuses_nothing(self):
+        class NoJobs(FakeAPI):
+            def get(self, path, **query):
+                if path == "actions/runs/30/jobs":
+                    self.calls.append((path, query))
+                    raise urllib.error.HTTPError(path, 502, "Bad Gateway", {}, io.BytesIO(b""))
+                return super().get(path, **query)
+
+        api = NoJobs([self.run_record()], {"actions/workflows/trunk.yml/runs": [self.trunk_run(conclusion="failure")]},
+                     self.commits, self.jobs)
+        verdict = acceptance.verify(self.push_env(), api=api, receipts=lambda run, name: self.receipt(), now=lambda: NOW)
+        self.assertFalse(verdict.reused, verdict.reason)
+        self.assertIn("acceptance evidence unavailable (HTTPError: HTTP Error 502: Bad Gateway)", verdict.reason)
 
 
 class ActionTests(unittest.TestCase):

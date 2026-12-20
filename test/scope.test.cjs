@@ -1,8 +1,9 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {decideBase, describeBuild, globRegExp, goPattern, jobSelections, matcher, parseBuilds, parseConfig, parseOwners, selectJobs,
-  workflowJobs} = require('../lib/scope.cjs');
+const {decideBase, describeBuild, globRegExp, goPattern, historyJobs, jobSelections, matcher, parseBuilds, parseConfig, parseOwners,
+  selectJobs, workflowJobNames, workflowJobs} = require('../lib/scope.cjs');
+const {passedJobs} = require('../lib/history.cjs');
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40), H = 'd'.repeat(40);
 
@@ -93,6 +94,53 @@ test('the job IDs of a workflow file are its top-level jobs keys', () => {
   assert.deepEqual([...workflowJobs('jobs:\n    a:\n      b:\n    c:\n')], ['a', 'c']);
 });
 
+test('each job shows as its ID or its own name, an expression only by its literal prefix', () => {
+  const text = [
+    'on: push',
+    'jobs:',
+    '  plain:',
+    '    runs-on: x',
+    '    steps:',
+    '      - name: a step',
+    '  named:',
+    '    name: Lint # the job',
+    '  quoted:',
+    "    name: 'it''s # not a comment'",
+    '  matrix:',
+    '    name: "test (go ${{ matrix.go }})"',
+    '  block:',
+    '    name: >',
+    '      folded',
+    '  flow:',
+    '    name: [a]',
+    'env:',
+    '  name: not a job',
+  ].join('\n');
+  assert.deepEqual(Object.fromEntries(workflowJobNames(text)), {
+    plain: {literal: 'plain'},
+    named: {literal: 'Lint'},
+    quoted: {literal: "it's # not a comment"},
+    matrix: {prefix: 'test (go '},
+    block: {prefix: ''},
+    flow: {prefix: ''},
+  });
+  assert.deepEqual(historyJobs('ci\n\n# a comment\nci\nsdk-release\n'), ['ci', 'sdk-release']);
+  assert.deepEqual(historyJobs(''), []);
+  assert.throws(() => historyJobs('ci, publish'), /history-jobs must name job IDs, one per line: ci, publish/);
+});
+
+test('a job ID passed when every job shown for it succeeded or was skipped and one succeeded', () => {
+  const job = (name, conclusion) => ({name, conclusion});
+  const patterns = new Map([['ci', {literal: 'ci'}], ['lint', {literal: 'Lint'}], ['test', {prefix: 'test (go '}],
+    ['publish', {literal: 'publish'}]]);
+  const passed = passedJobs([job('ci / work', 'success'), job('ci / docs', 'skipped'), job('Lint', 'skipped'),
+    job('test (go 1.26)', 'success'), job('test (go 1.25)', 'failure'), job('other', 'failure')], patterns);
+  assert.deepEqual(Object.fromEntries(passed), {ci: true, lint: false, test: false});
+  // A name two IDs could both show is evidence for neither.
+  const unreadable = new Map([...patterns, ['any', {prefix: ''}]]);
+  assert.deepEqual(Object.fromEntries(passedJobs([job('ci / work', 'success'), job('Lint', 'success')], unreadable)), {});
+});
+
 test('the build configurations are every go-builds line with every go-tags tag set', () => {
   assert.deepEqual(parseBuilds('', 'conformance e2e smoke'), [{env: {}, tags: ['conformance', 'e2e', 'smoke']}],
     'one go-tags line is one tag set');
@@ -166,6 +214,27 @@ test('a push is measured from the newest green run on its branch', async () => {
   assert.match(result.reason, /runs\/4$/);
   assert.equal((await base('push', {}, {greenRuns: async () => []})).full, true);
   assert.equal((await base('push', {}, {env: {GITHUB_REF: 'refs/tags/v1'}})).full, true);
+});
+
+test('a push is measured from the newest run its green judge passes, asking only of the runs that qualify', async () => {
+  const runs = [
+    greenRun(9, {head_sha: C}),
+    greenRun(8, {head_branch: 'other', conclusion: 'failure'}),
+    greenRun(7, {conclusion: 'failure'}),
+    greenRun(6, {conclusion: 'cancelled', head_sha: B}),
+    greenRun(5),
+  ];
+  const asked = [];
+  const result = await decideBase({eventName: 'push', payload: {}, env, head: {sha: H, parents: [B]}, fullLabel: '',
+    greenRuns: async () => runs, green: async run => { asked.push(run.id); return run.id === 6; }});
+  assert.deepEqual([result.full, result.base], [false, B], 'the judge, not the conclusion, decides');
+  assert.deepEqual(asked, [7, 6], 'the current run and other branches are never judged; the search stops at the first green run');
+  // A schedule calling this workflow is judged by scheduledGreen.
+  const called = await decideBase({eventName: 'schedule', payload: {}, env, head: {sha: H, parents: [B]}, fullLabel: '',
+    greenRuns: async () => [], green: async () => false,
+    scheduledRuns: async () => [greenRun(5, {event: 'schedule', head_sha: H, conclusion: 'failure'})],
+    scheduledGreen: async () => true});
+  assert.deepEqual([called.full, called.base], [false, H]);
 });
 
 test('scheduled, dispatched and requested runs check everything', async () => {
@@ -449,6 +518,81 @@ test('packaged action reads job IDs from jobs-workflow, history from workflow', 
   assert.equal(push.outputs.base, repo.base);
   await assert.rejects(runScope(t, repo, {event: 'pull_request', payload: pull,
     inputs: {INPUT_JOBS: jobs, 'INPUT_JOBS-WORKFLOW': '../x.yml'}}), /jobs-workflow must be a file name/);
+});
+
+// release.yml is a pipeline on every push: it tags, calls ci.yml as ci, and
+// publishes. With history-jobs: ci, its runs are green by ci's jobs alone.
+const PIPELINE = ['on: push', 'jobs:', '  release:', '    runs-on: x', '  ci:', '    uses: ./.github/workflows/ci.yml',
+  '  publish:', '    runs-on: x', ''].join('\n');
+const pipelineRun = (fields = {}) => ({id: 8, status: 'completed', conclusion: 'failure', head_branch: 'main', event: 'push',
+  head_repository: {full_name: 'o/r'}, html_url: 'https://github.com/o/r/actions/runs/8', ...fields});
+const pipelineJobs = [
+  {
+    name: 'a run failed or cancelled by a job outside the named IDs while they passed',
+    run: {conclusion: 'cancelled'},
+    jobs: [['release', 'success'], ['ci / lint', 'success'], ['ci / test (go 1.26)', 'success'], ['ci / test (go 1.25)', 'success'],
+      ['ci / image', 'skipped'], ['publish', 'failure']],
+    green: true,
+  },
+  {
+    name: 'a named job that failed',
+    jobs: [['release', 'success'], ['ci / lint', 'success'], ['ci / test (go 1.25)', 'failure'], ['publish', 'skipped']],
+    green: false,
+  },
+  {
+    name: 'a named job that was cancelled',
+    jobs: [['ci / lint', 'success'], ['ci / test (go 1.25)', 'cancelled']],
+    green: false,
+  },
+  {
+    name: 'a named caller job that was skipped, so none of its called jobs ran',
+    run: {conclusion: 'success'},
+    jobs: [['release', 'success'], ['ci', 'skipped'], ['publish', 'success']],
+    green: false,
+  },
+  {
+    name: 'a rerun attempt that passed, the run still failed by its publish',
+    run: {run_attempt: 2},
+    jobs: [['ci / lint', 'success'], ['ci / test (go 1.25)', 'success'], ['publish', 'failure']],
+    green: true,
+  },
+  {
+    name: 'a run still in progress',
+    run: {status: 'in_progress', conclusion: null},
+    jobs: [['ci / lint', 'success']],
+    green: false,
+  },
+];
+test('packaged action judges history runs by history-jobs', async t => {
+  const repo = repository(t, {'README.md': 'base\n', 'docs/guide.md': 'guide\n', 'Dockerfile': 'FROM scratch\n',
+    '.github/workflows/release.yml': PIPELINE});
+  const inputs = {INPUT_WORKFLOW: 'release.yml', 'INPUT_JOBS-WORKFLOW': 'ci.yml', 'INPUT_HISTORY-JOBS': 'ci\n'};
+  for (const {name, run, jobs, green} of pipelineJobs) {
+    const {outputs, requests} = await runScope(t, repo, {event: 'push', payload: {}, inputs, routes: {
+      '/repos/o/r/actions/workflows/release.yml/runs': {workflow_runs: [pipelineRun({head_sha: repo.base, ...run})]},
+      '/repos/o/r/actions/runs/8/jobs': {total_count: jobs.length,
+        jobs: jobs.map(([job, conclusion]) => ({name: job, conclusion}))},
+    }});
+    assert.equal(outputs.full, String(!green), name);
+    assert.equal(outputs.base, green ? repo.base : '', name);
+    assert.deepEqual(requests[0].query, {branch: 'main', status: 'completed', exclude_pull_requests: 'true', per_page: '20'}, name);
+    const listed = requests.slice(1).map(request => [request.path, request.query]);
+    const expected = run && run.status === 'in_progress' ? []
+      : [['/repos/o/r/actions/runs/8/jobs', {filter: 'latest', per_page: '100', page: '1'}]];
+    assert.deepEqual(listed, expected, name);
+  }
+});
+
+test('packaged action refuses a history job the history workflow does not define, and runs everything without its jobs', async t => {
+  const repo = repository(t, {'README.md': 'base\n', 'docs/guide.md': 'guide\n', '.github/workflows/release.yml': PIPELINE});
+  const inputs = {INPUT_WORKFLOW: 'release.yml', 'INPUT_JOBS-WORKFLOW': 'ci.yml'};
+  await assert.rejects(runScope(t, repo, {event: 'push', payload: {}, inputs: {...inputs, 'INPUT_HISTORY-JOBS': 'ci\ntest\n'}}),
+    /history-jobs names IDs release\.yml does not define: test\n/);
+  // GitHub does not answer the jobs listing: as without any history.
+  const {outputs, stdout} = await runScope(t, repo, {event: 'push', payload: {}, inputs: {...inputs, 'INPUT_HISTORY-JOBS': 'ci'},
+    routes: {'/repos/o/r/actions/workflows/release.yml/runs': {workflow_runs: [pipelineRun({head_sha: repo.base})]}}});
+  assert.equal(outputs.full, 'true');
+  assert.match(stdout, /::warning::run history unavailable \(GET actions\/runs\/8\/jobs: HTTP 500\); every job runs/);
 });
 
 test('packaged action works on a checkout in a subdirectory beside a replaced sibling', async t => {
