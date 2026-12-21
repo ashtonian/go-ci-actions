@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Reuse a pull request's passing validation for the push that merges the same tree.
+"""Reuse a passing validation of a merge for the push that lands it on the default branch.
 
-record runs in a pull request run once its validation jobs pass, and stores a
-receipt naming the commit the run checked out: GitHub's merge commit of the
-head into the base. verify runs first in the push that merges the pull
-request. It trusts the receipt for nothing but that commit's SHA: any job of
-the run could have written it, so verify reads the commit itself, which jobs
-passed and what each selected from GitHub and the push's own scope. When the
-pull request checked this very merge (same parents, same tree) and a job the
-push requires passed there having checked at least what the push needs, that
-job need not run again.
+record runs once a run's validation jobs pass, and stores a receipt naming
+the commit the run checked out: in a pull request run, GitHub's merge commit
+of the head into the base; in a run dispatched on a branch, its head; in a
+push to another branch, the commit pushed there, such as a merge staged on a
+branch of its own to be validated before it lands. verify runs first in the
+push that lands the merge. It trusts the receipt for nothing but that
+commit's SHA: any job of the run could have written it, so verify reads the
+commit itself, which jobs passed and what each selected from GitHub and the
+push's own scope. When a run checked this very merge (same parents, same
+tree), or the pushed commit itself on another branch, and a job the push
+requires passed there having checked at least what the push needs, that job
+need not run again.
 """
 
 import datetime
@@ -49,6 +52,9 @@ JOB_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 TRUNK_EVENTS = {"push", "schedule"}
 # Events whose runs on a pull request's head validate it for its merge.
 VALIDATION_EVENTS = {"pull_request", "workflow_dispatch"}
+# Events whose runs record a receipt: those, and a push to a branch other
+# than the default branch, whose run validates the commit pushed.
+RECORD_EVENTS = VALIDATION_EVENTS | {"push"}
 
 
 def commit(ref="HEAD"):
@@ -139,11 +145,14 @@ def build_receipt(env):
     A pull request run validates GitHub's merge commit of its head. A
     workflow_dispatch run on a branch validates the branch head itself: a
     pull request whose own run cannot start (a bot's) is validated that way,
-    and its receipt serves the merge when the merge has the head's tree.
+    and its receipt serves the merge when the merge has the head's tree. A
+    push to a branch other than the default branch validates the commit
+    pushed, whose receipt serves a push of that same commit to the default
+    branch.
     """
     event_name = env.get("GITHUB_EVENT_NAME")
-    if event_name not in VALIDATION_EVENTS:
-        raise ValueError("receipts record pull request or workflow_dispatch validation only")
+    if event_name not in RECORD_EVENTS:
+        raise ValueError("receipts record pull request, workflow_dispatch or staged push validation only")
     repository = env["GITHUB_REPOSITORY"]
     source = commit()
     if event_name == "pull_request":
@@ -152,6 +161,13 @@ def build_receipt(env):
             raise ValueError("only a pull request from this repository records a receipt")
         if source["sha"] != env["GITHUB_SHA"] or len(source["parents"]) != 2 or source["parents"][1] != pull["head"]["sha"]:
             raise ValueError("the checkout is not this pull request's merge commit")
+    elif event_name == "push":
+        default = event(env)["repository"]["default_branch"]
+        ref = env.get("GITHUB_REF", "")
+        if not ref.startswith("refs/heads/") or ref == "refs/heads/" + default:
+            raise ValueError("a push records a receipt only on a branch other than the default branch")
+        if source["sha"] != env["GITHUB_SHA"]:
+            raise ValueError("the checkout is not the commit the run was pushed")
     elif not env.get("GITHUB_REF", "").startswith("refs/heads/") or source["sha"] != env["GITHUB_SHA"]:
         raise ValueError("the checkout is not the head of the branch the run was dispatched on")
     results = json.loads(artifact.input_value("results") or "{}")
@@ -356,20 +372,23 @@ def check_receipt(receipt, run, repository, workflow):
         raise NoReuse("the receipt does not match this push (" + ", ".join(differs) + ")")
 
 
-def validated_commit(api, receipt, run, before, head, tree):
+def validated_commit(api, receipt, run, pushed, before, head, tree):
     """Check, against GitHub's copy, that the commit the receipt names is this push's merge as the run checked it.
 
     The receipt is only a pointer: the commit's parents and tree come from
     the API. A pull request run checks GitHub's merge of the head into the
     base, created before the run, so the commit must merge head into this
     push's parent and predate the run; a dispatched run checks the branch
-    head itself. Either way its tree must be the push's.
+    head itself; a staged push run checks the pushed commit itself. Each way
+    its tree must be the push's.
     """
     sha = (receipt.get("source") or {}).get("sha")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
         raise NoReuse("the receipt names no commit")
     if run["event"] == "workflow_dispatch" and sha != head:
         raise NoReuse(f"the dispatched run checked {sha}, not the merge's head {head}")
+    if run["event"] == "push" and sha != pushed:
+        raise NoReuse(f"the staged run checked {sha}, not the pushed commit {pushed}")
     data = api.get(f"git/commits/{sha}")
     if data.get("sha") != sha:
         raise NoReuse(f"GitHub has no commit {sha}")
@@ -470,13 +489,26 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
                 passing = f" that passed {', '.join(history_job_ids)}" if history_job_ids else ""
                 return Verdict(False, f"{what} has no green run of {Path(history).name}{passing}: "
                                "the push runs its scoped checks", False)
-        runs = api.get(f"actions/workflows/{urllib.parse.quote(Path(workflow).name)}/runs",
-                       head_sha=head, per_page=100)["workflow_runs"]
-        runs = [run for run in runs if run.get("head_sha") == head and run.get("event") in VALIDATION_EVENTS
-                and (run.get("repository") or {}).get("full_name") == repository
-                and (run.get("head_repository") or {}).get("full_name") == repository]
+        runs_path = f"actions/workflows/{urllib.parse.quote(Path(workflow).name)}/runs"
+
+        def ours(run):
+            return ((run.get("repository") or {}).get("full_name") == repository
+                    and (run.get("head_repository") or {}).get("full_name") == repository)
+
+        # A push of this very commit to another branch, a merge staged there
+        # to be validated before it lands, is the strongest evidence: the
+        # same commit, not one with the same parents and tree.
+        staged_runs = api.get(runs_path, head_sha=source["sha"], event="push", per_page=100)["workflow_runs"]
+        runs = [run for run in staged_runs if run.get("head_sha") == source["sha"] and run.get("event") == "push"
+                and run.get("head_branch") not in (None, branch) and str(run.get("id")) != env.get("GITHUB_RUN_ID", "")
+                and ours(run)]
         if not runs:
-            return Verdict(False, "no pull request or dispatched run validated " + head, green_base)
+            pull_runs = api.get(runs_path, head_sha=head, per_page=100)["workflow_runs"]
+            runs = [run for run in pull_runs if run.get("head_sha") == head and run.get("event") in VALIDATION_EVENTS
+                    and ours(run)]
+        if not runs:
+            return Verdict(False, f"no push of {source['sha']} to another branch, and no pull request or dispatched run "
+                           f"of {head}, validated it", green_base)
         run = max(runs, key=lambda item: (item["updated_at"], item["id"]))
         where = str(run.get("html_url") or f"run {run['id']}")
         if run.get("status") != "completed" or run.get("conclusion") != "success":
@@ -487,9 +519,10 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         if receipt is None:
             return Verdict(False, f"the validation run stored no receipt: {where}", green_base)
         check_receipt(receipt, run, repository, workflow)
-        validated_commit(api, receipt, run, before, head, source["tree"])
+        validated_commit(api, receipt, run, source["sha"], before, head, source["tree"])
         text = Path(workflow).read_text(encoding="utf-8")
         dispatched = run["event"] == "workflow_dispatch"
+        staged = run["event"] == "push"
         # A dispatch's scope runs every job in full, unless the dispatch's
         # inputs narrow its jobs (an if: on an input, a reduced matrix),
         # which nothing outside the run can see.
@@ -507,7 +540,11 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
             return Verdict(True, f"tree {source['tree']} passed in {where}", green_base)
 
         def covered(job):
-            if dispatched:
+            # A staged push run's scope measured from the newest green run on
+            # its own branch, or ran in full without one (scope's decideBase),
+            # so by the induction a trunk push's scope rests on, a job it
+            # passed leaves nothing of the commit unchecked for that job.
+            if dispatched or staged:
                 return True
             needed = selections.get(job, "all") if selections is not None else "all"
             if parent_selections is not None:

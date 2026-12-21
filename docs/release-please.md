@@ -36,7 +36,9 @@ What it adds to release-please:
   publication of a release tagged at a push's commit
   ([Publication](#publication)).
 - **A local merge of the release PR**, `release-merge.mjs`, which merges the
-  head the check passed onto the main it read and nothing else ([Merging the
+  head the check passed onto the main it read and nothing else, staged on a
+  branch of its own until CI has passed on that very commit, so a default
+  branch that requires status checks needs no bypass for it ([Merging the
   release PR](#merging-the-release-pr)).
 
 The consumer's config names the `first-parent` and `go-work-sum` plugins, which
@@ -186,7 +188,8 @@ push to main ──► release workflow (on: push)
                                    └─► unpublished (each refusal)
                   published (check-published), after every other job
                  run completes ─► release PR workflow (on: workflow_run) ─► release-pr
-release PR ──► release-merge.mjs (local), once CI has passed: the signed merge, pushed to main ─► that push's run tags it
+release PR ──► release-merge.mjs (local): the signed merge, pushed to release-merge/<N> ─► CI (on: push) passes on it
+                 ─► release-merge.mjs: that merge, pushed to main ─► that push's run tags it
 ```
 
 ## Release notes
@@ -629,11 +632,9 @@ manifest against the target branch:
   its released `go.mod` files require, which is what the tag will serve. One
   that changes no version fails, `release PR releases nothing`; no release
   branch on the remote or a fetch that fails ends the check with status 2. On
-  success it prints the head it checked, then whether CI passed for it, as a
-  warning when no run shows that: the check itself passes either way, since CI
-  can still be running, or run the check. `release-merge.mjs` runs the same
-  check, refuses without CI, and merges the release PR at that head ([Merging
-  the release PR](#merging-the-release-pr)). With `--build-only` it checks only
+  success it prints the head it checked. `release-merge.mjs` runs the same
+  check, and merges the release PR at that head once CI has passed on the merge
+  ([Merging the release PR](#merging-the-release-pr)). With `--build-only` it checks only
   that the branch is release-please's build, on whatever head; the `release-pr`
   command runs that on the release PR it has just built, so a build the merge
   check would refuse fails that run.
@@ -679,49 +680,75 @@ manifest against the target branch:
 
 `release-merge.mjs` (`make release-merge` in [Local commands](#local-commands))
 merges the open release PR from the merger's machine, with the merger's git
-credentials and signing key.
+credentials and signing key. It stages the merge commit on a branch of its own,
+`release-merge/<N>` for release PR #N, waits there for CI to pass on that very
+commit, and only then moves the target to it. A target whose rules require
+status checks takes that push with no bypass, since the commit carries them
+([CI on the staged merge](#ci-on-the-staged-merge)).
 
 1. It reads the account `RELEASE_PLEASE_AUTHOR` names and lists the open pull
    requests from the release branch into the target
    (`GET /repos/{owner}/{repo}/pulls`), refusing unless there is exactly one.
+   Before that refusal it deletes the staging branches of release PRs no longer
+   open ([Staging branches](#staging-branches)).
 2. It runs `--pull-request`'s check, and refuses unless GitHub's head for the
    release PR is the head the check fetched, which differs when a rebuild lands
    between the two reads, and unless the release PR has the labels
    release-please finds a merged release PR by to tag it (the config's `label`,
    else `autorelease: pending`).
-3. It makes the merge commit (`git commit-tree -S`): its parents are the target
-   the check read and the head it passed, its tree is the head's, its message is
+3. It reads the status checks the target requires: its rulesets'
+   (`GET …/rules/branches/<target>`) and its branch protection's
+   (`GET …/branches/<target>`), before it pushes anything.
+4. When `release-merge/<N>` holds the merge an earlier run staged, with the
+   parents, tree and message below, it takes that one and prints
+   `release PR #<N>'s merge <M> is staged on release-merge/<N>`. Otherwise it
+   makes the merge commit (`git commit-tree -S`): its parents are the target the
+   check read and the head it passed, its tree is the head's, its message is
    `<title> (#<N>)`, the title being the first line of the build's commit
    message, which release-please gives the release PR, and it is signed with the
    key the clone's git config names.
-4. Just before pushing, it refuses while a workflow run that rebuilds the
+5. Just before pushing, it refuses while a workflow run that rebuilds the
    release PR has yet to complete: a run of `--release-pr-workflow`
    (`release-pr.yml`), or a run of `--release-workflow` (`release-please.yml`)
    for a push to the target, whose completion starts one (`runs.mjs`).
-5. It refuses unless a run shows CI passing for what the release PR releases
-   ([CI before the merge](#ci-before-the-merge)).
-6. It pushes the commit with `git push --atomic`, moving the target to it under
-   `--force-with-lease` at the target the check read, and holding the release
-   branch under `--force-with-lease` at the head the check passed.
+6. It stages a merge it made with `git push --atomic`: the merge to
+   `release-merge/<N>` under `--force-with-lease` at what that branch held
+   (nothing, or a stale merge it replaces), with the target and the release
+   branch held under `--force-with-lease` at the target the check read and the
+   head it passed. It prints
+   `staged release PR #<N>'s merge <M> on release-merge/<N>, where CI runs on it`.
+7. It waits for CI to pass on the staged merge, reading every `--ci-poll` (15 s)
+   up to `--ci-wait` (3600 s) ([CI on the staged merge](#ci-on-the-staged-merge)).
+   Each read first reads the three refs: once the target or the release branch
+   has moved, the merge is not the one to release any more, so it deletes
+   `release-merge/<N>` under a lease at the merge and refuses.
+8. Once CI has passed, it refuses again while a rebuild is to come, then pushes
+   with `git push --atomic`: the target to the merge under `--force-with-lease`
+   at the target the check read, the release branch held under
+   `--force-with-lease` at the head the check passed, and `release-merge/<N>`
+   deleted under `--force-with-lease` at the merge.
 
-The release branch's refspec names the head it is at, so git sends nothing for
-the branch and checks its lease against the refs the remote advertises to the
-push. The leases refuse a ref that moved before the remote advertised its refs;
-the remote refuses a target that moves as the push lands, since it updates the
-target from the commit it advertised; and `--atomic` makes either refusal the
-whole push's. Nothing refuses a release branch that moves as the push lands,
+In both pushes the release branch's refspec names the head it is at, as does the
+target's in the staging push, so git sends nothing for those refs and checks
+their leases against the refs the remote advertises to the push. The leases
+refuse a ref that moved before the remote advertised its refs; the remote
+refuses a ref it is sent that moves as the push lands, since it updates the ref
+from the commit it advertised; and `--atomic` makes either refusal the whole
+push's. Nothing refuses a release branch that moves as the landing push lands,
 since the push sends nothing for it: the refusal while a run that rebuilds the
 release PR is to come keeps the release PR workflow's rebuilds out of that
 window, which lasts from the remote's advertisement to the end of the push, and
-the tool handles a rebuild that lands in it anyway (below). GitHub's own merge
-cannot hold the base: `gh pr merge --match-head-commit` takes a precondition on
-the head alone, so a push to main in the seconds after the check would be merged
-under the release PR and released without a note naming it (ashtonian/pkg#478).
+the tool handles a rebuild that lands in it anyway (below). A ref that moves as
+the staging push lands leaves a stale merge staged, which the wait for CI finds
+and deletes. GitHub's own merge cannot hold the base:
+`gh pr merge --match-head-commit` takes a precondition on the head alone, so a
+push to main in the seconds after the check would be merged under the release PR
+and released without a note naming it (ashtonian/pkg#478).
 
-The push leaves the release branch where it is because GitHub handles a push
-that merges a pull request and deletes its branch in either order, and when it
-takes the deletion first it closes the pull request unmerged and never marks it
-merged: 1 of 15 such pushes on a scratch repository, and the release
+The landing push leaves the release branch where it is because GitHub handles a
+push that merges a pull request and deletes its branch in either order, and when
+it takes the deletion first it closes the pull request unmerged and never marks
+it merged: 1 of 15 such pushes on a scratch repository, and the release
 ashtonian/pkg#588 reports. With the branch left, GitHub marked the pull request
 merged by the push, with the pushed commit as its `merge_commit_sha` and GraphQL
 `mergeCommit`, 1.5 to 2.5 seconds after the push landed, in 12 pushes of 12,
@@ -729,7 +756,7 @@ without showing it closed unmerged first; where the repository deletes merged
 branches (`delete_branch_on_merge`), GitHub then deleted the branch, 2 to 4
 seconds after the push, and the pull request stayed merged (ashtonian/pkg#588).
 
-The tool judges the push by the refs the remote holds afterwards
+The tool judges each push by the refs the remote holds afterwards
 (`git ls-remote`), not by `git push`'s report, which can show a ref of a refused
 atomic push as updated. With the target at a commit that lacks the merge,
 nothing merged, and it names the ref that moved. With the target at the merge,
@@ -748,8 +775,10 @@ provided the target is still at the merge, since a merge onto a later push would
 release that push's commits under the release PR's notes:
 
 - It merges onto the merge a head the target lacks that has the merge's tree,
-  signs that second merge as it signed the first, pushes it under the same
-  leases, and waits for GitHub to show a release PR merged as it.
+  signs that second merge as it signed the first, stages it on the staging
+  branch of the release PR that lands it and waits for CI there as it did for
+  the first, pushes it under the same leases, and waits for GitHub to show that
+  release PR merged as it.
 - A release PR open at a moved head, which is a rebuild that landed with the
   push and so was built on the target the check read, is merged at that head
   when the head has the merge's tree.
@@ -764,58 +793,97 @@ release that push's commits under the release PR's notes:
   so that the `release` run of the first merge stops waiting for it
   (`merged-release.mjs`). release-please tags the second merge with the release
   PR's notes.
-- A moved head with another tree, or a step GitHub or the remote refuses, stops
-  it naming the merge on the target, for a person to land ([Release PR left
-  unmerged](#release-pr-left-unmerged)).
+- A moved head with another tree, CI that does not pass on the second merge, or
+  a step GitHub or the remote refuses, stops it naming the merge on the target,
+  for a person to land ([Release PR left unmerged](#release-pr-left-unmerged)).
 
 A refusal prints `error: …` and `release PR #<N> not merged` (or
-`nothing merged`) and exits 1. An answer it cannot read, a merge commit it
-cannot sign, a pushed merge GitHub does not show as the release PR's within the
-bound, or a release it cannot land exits 2. Run through make, each of these is
-make's `Error <status>`, and make itself exits 2. `--dry-run` refuses as the
-merge does while a rebuild is to come, and otherwise prints the
-`git commit-tree` and `git push` commands instead of running them.
+`nothing merged`) and exits 1: CI that failed, has not passed within
+`--ci-wait`, or ran on a merge the target or release branch moved past is a
+refusal. An answer it cannot read, a merge commit it cannot sign, a pushed merge
+GitHub does not show as the release PR's within the bound, or a release it
+cannot land exits 2. Run through make, each of these is make's
+`Error <status>`, and make itself exits 2. `--dry-run` pushes and deletes
+nothing. With a merge staged it prints CI's state on it and the landing push;
+otherwise it refuses as the merge does while a rebuild is to come, and prints the
+`git commit-tree`, staging `git push` and landing `git push` commands instead of
+running them.
 
-### CI before the merge
+#### Staging branches
+
+No `release-merge/<N>` outlives its release. Landing deletes it, a new merge
+staged for the same release PR replaces it, and a merge the target or the
+release branch moved past has its branch deleted. Each run that is not a dry run
+also reads the release PR of every `release-merge/<N>` other than its own, and
+deletes the branch when GitHub shows that pull request merged, closed or gone:
+`release PR #<N> is closed, so the merge release-merge/<N> stages for it lands nowhere`.
+A branch under the prefix that names no number is left alone. A deletion the
+remote refuses, or a release PR GitHub does not answer for, only warns, and the
+next run tries again.
+
+### CI on the staged merge
 
 Merging the release PR tags it: the push's release workflow run creates the tags
 before its own CI starts, and a published Go module version can't be taken back.
-So `release-merge.mjs`, dry run or not, asks for CI's result first
-(`ci-verdict.mjs`), of two commits in turn:
+So the merge lands only once CI has passed on that very commit, staged on
+`release-merge/<N>`. The consumer's CI workflow runs on a push there:
 
-1. **The release PR's head**, whose tree is the one the release tags. Any run of
-   `--ci-workflow` (`ci.yml`) on it counts, whatever started it. A release PR
-   opened with the job's `GITHUB_TOKEN` starts none, so run one with
-   `gh workflow run ci.yml -R <owner>/<repo> --ref release-please--branches--main`
-   (the workflow needs a `workflow_dispatch` trigger).
-2. **The commit of the target it is built on**, when no run on the head says
-   anything. The head differs from it by the version changes release-please
-   wrote alone. A run of `--ci-workflow` there counts, and so does the release
-   workflow's run, read by its `--ci-job` (`ci`) alone: the jobs the Actions API
-   names `ci`, `ci / <job>` (a called workflow's) or `ci (<values>)` (a
-   matrix's). A failed publication fails that run without the code being wrong,
-   so its other jobs count for nothing.
+```yaml
+on:
+  push:
+    branches: ['release-merge/**']
+```
 
-On each commit the newest run that says something decides, by its latest attempt:
+The staging push is the merger's own, so it starts the run as any push does,
+unlike a release PR opened with the job's `GITHUB_TOKEN`, which starts none. A
+check the target requires counts a check run on the commit whatever branch it
+ran for. GitHub's *About protected branches*: "After all required status checks
+pass, any commits must either be pushed to another branch and then merged or
+pushed directly to the protected branch." On a scratch ruleset with no bypass
+actor, an unchecked direct push was refused
+(`GH013 … Required status check "…" is expected`), and a commit whose push run
+on another branch passed the check was then accepted.
 
-- It passed: the merge goes on. A `--ci-job` passed when at least one of its
-  jobs succeeded and the rest were skipped, as CI's own change scope skips them.
-- It failed, timed out or could not start: refused. A failure on the head
-  refuses even where the target passed.
-- It has yet to complete: refused, until it does.
-- It was cancelled or skipped, or never reached the CI job: it says nothing, and
-  the next run, or the next commit, decides.
+`ci-verdict.mjs` reads two things on the merge, and both must pass:
 
-With nothing that says CI passed, the merge is refused. So a repository whose CI
-has other names is refused until it passes `--ci-workflow` and `--ci-job`,
-rather than released unchecked. The tool reads a run's result, not what the run
-covered: a dispatch that runs part of CI counts as CI.
+1. **The CI workflow's run.** The newest run of `--ci-workflow` (`ci.yml`) on the
+   commit that says something
+   (`GET …/actions/workflows/<file>/runs?head_sha=<M>`), by its latest attempt.
+   Success passes. Failure, timed out or could not start fails. A run not yet
+   complete is pending. A cancelled or skipped run says nothing, and an older
+   run decides; with none, CI is pending. A workflow GitHub does not know (404)
+   has no runs.
+2. **Each status check the target requires.** Its rulesets'
+   `required_status_checks` (`GET …/rules/branches/<target>`), and its branch
+   protection's (`GET …/branches/<target>`) unless that enforces nothing. A
+   check that names an app (`integration_id`, `app_id`) is that app's check run
+   of that name; one that names none is any app's check run, else the commit
+   status of that context (`GET …/commits/<M>/status`). Success, neutral and
+   skipped pass; another conclusion, or a status of `error` or `failure`, fails;
+   a check run queued or in progress, a pending status, or none reported yet is
+   pending.
 
-`--skip-ci-check` (`make release-merge RELEASE_MERGE_SKIP_CI=1`) merges anyway,
-for an operator who has to release despite a red run or with the Actions API
-down. It skips no other check, prints
-`warning: merging without CI (--skip-ci-check): …` with what CI's state was, and
-holds for that one merge.
+A failure refuses at once (`error: CI failed on <M>: …`). The merge stays
+staged, so rerunning what failed and then the tool lands it. Pending is waited
+out, printing `waiting for CI on <M>: …` whenever what it waits on changes; at
+`--ci-wait` it refuses with the last state
+(`error: CI has not passed on <M>, staged on release-merge/<N>, after <s> s: …`),
+and running it again keeps waiting on the same merge. A CI workflow with no
+trigger on `release-merge/**` shows as `no run of ci.yml on <M> says anything yet`
+until the wait runs out. An answer GitHub fails (a 5xx, a timeout) is read
+again; any other error exits 2. Passing prints
+`CI passed on <M>: ci.yml run <id> (<url>), with the required checks '<context>' (<url>), …`.
+
+The run on the staged merge is the release's CI. When the CI workflow's
+acceptance job records on a push to `release-merge/**`, acceptance's `verify`
+in the push that lands the merge reuses that run's jobs (the README's Push
+acceptance), so the release's push to the target does not run them twice.
+
+`--skip-ci-check` (`make release-merge RELEASE_MERGE_SKIP_CI=1`) stages nothing
+and pushes the merge straight to the target, for an operator who has to release
+with the Actions API down or CI red. It skips no other check, prints
+`warning: merging without CI (--skip-ci-check): <M> goes to main unstaged, with no CI run on it, which a branch that requires status checks refuses unless the pusher may bypass them`,
+and holds for that one merge.
 
 ### Creating releases
 
@@ -1051,9 +1119,9 @@ and version from `paths-released` and the manifest, or from the GitHub release.
   `release-pr` use the job's `GITHUB_TOKEN`, and a release PR opened with it
   starts no workflow, so the pull request CI never runs on it. With it, its
   account authors the release PR's commits, and `RELEASE_PLEASE_AUTHOR` must
-  name that account. `release-merge.mjs` needs no CI run on the release PR where
-  CI passed on the commit it is built on ([CI before the
-  merge](#ci-before-the-merge)). Use a GitHub App's token rather than a user's
+  name that account. `release-merge.mjs` needs no CI run on the release PR,
+  since CI runs on the merge it stages ([CI on the staged
+  merge](#ci-on-the-staged-merge)). Use a GitHub App's token rather than a user's
   ([Security](#security)); an installation token lasts an hour, so a secret
   cannot hold one, and the `release-please` and release PR jobs mint it from the
   App's key (`actions/create-github-app-token`) and pass it as `token` in place
@@ -1064,11 +1132,16 @@ and version from `paths-released` and the manifest, or from the GitHub release.
   `<app-slug>[bot]`). Set it in the same change as the token: the release PR
   checks refuse commits by any other account. The release PR workflow passes it
   as `release-please-author: ${{ vars.RELEASE_PLEASE_AUTHOR }}`.
-- **CI's names.** `release-merge.mjs` and the release PR check read CI from a
-  workflow file `ci.yml` and from a job `ci` of the release workflow, as
-  [Workflows](#workflows) has them; with other names, pass `--ci-workflow` and
-  `--ci-job` to both. Give the CI workflow a `workflow_dispatch` trigger, so that
-  it can be run on the release PR.
+- **CI on a staged merge.** The CI workflow, `ci.yml` unless
+  `release-merge.mjs` is given `--ci-workflow`, runs on a push to
+  `release-merge/**` ([CI on the staged merge](#ci-on-the-staged-merge)). Where
+  its acceptance job records receipts, it records on that push too, so the
+  release's push to the default branch reuses the run (the README's Push
+  acceptance).
+- **Required status checks, no bypass.** The default branch's ruleset or branch
+  protection may require the checks CI reports with no bypass actor: the
+  release lands as the staged merge, which carries them. The merger pushes to
+  `release-merge/**` and to the default branch.
 - **The Actions policy allows `workflow_run`**, which starts the release PR
   workflow once a push's release workflow run completes.
 - **Labels.** release-please finds a merged release PR to tag by its labels: the
@@ -1326,10 +1399,7 @@ combination is refused with the usage, exit status 2:
 | `--branch` | branch name | the repository's default branch, from GitHub's API | The target branch; the release PR's branch is the one release-please names for it (`release-please--branches--<branch>`). Without `--pull-request`, it only names the branch in the failure's advice |
 | `--checkout` | local path | `.` | A clone of the repository, or a directory in one; `--pull-request` fetches what it lacks |
 | `--manifest-file` | path in the repository | `.release-please-manifest.json` | The manifest whose versions a merge changes |
-| `--ci-workflow` | workflow file name | `ci.yml` | The CI workflow, whose runs `--pull-request` reports on ([CI before the merge](#ci-before-the-merge)) |
-| `--ci-job` | job name | `ci` | The release workflow's job that runs CI, by its `name`, else its id |
-| `--release-workflow` | workflow file name | `release-please.yml` | The release workflow, whose `--ci-job` is read |
-| `GITHUB_TOKEN` (env) | string | none | Token `--pull-request` reads GitHub's API with: `contents: read` for the commits, `actions: read` for CI's runs, and outside a workflow a collaborator's token for the `RELEASE_PLEASE_AUTHOR` variable (a classic token needs `repo`; `make release-pr-check` passes `gh auth token`'s). Without it the commits of a public repository are read anonymously, at 60 requests an hour, and the variable cannot be read at all |
+| `GITHUB_TOKEN` (env) | string | none | Token `--pull-request` reads GitHub's API with: `contents: read` for the commits, and outside a workflow a collaborator's token for the `RELEASE_PLEASE_AUTHOR` variable (a classic token needs `repo`; `make release-pr-check` passes `gh auth token`'s). Without it the commits of a public repository are read anonymously, at 60 requests an hour, and the variable cannot be read at all |
 | `RELEASE_PLEASE_AUTHOR` (env) | account login, or empty | unset | The account release-please's commits are authored by; empty means `github-actions[bot]`. The action always sets it, from `release-please-author`. Unset, `--pull-request` reads the repository variable from the API, a 404 meaning `github-actions[bot]` |
 
 `release-merge.mjs` takes `--repo` (required), `--remote`, `--branch`,
@@ -1340,18 +1410,19 @@ and:
 | Flag or setting | Type | Default | Description |
 |---|---|---|---|
 | `--config-file` | path in the repository | `release-please-config.json` | The config whose `label` names the labels release-please finds a merged release PR by |
-| `--release-workflow` | workflow file name | `release-please.yml` | The release workflow; a run of it for a push to the target branch that has yet to complete refuses the merge, since its completion starts a rebuild of the release PR. Its `--ci-job` on the commit the release PR is built on shows whether CI passed |
+| `--release-workflow` | workflow file name | `release-please.yml` | The release workflow; a run of it for a push to the target branch that has yet to complete refuses the merge, since its completion starts a rebuild of the release PR |
 | `--release-pr-workflow` | workflow file name | `release-pr.yml` | The release PR workflow; a run of it that has yet to complete refuses the merge |
-| `--ci-workflow` | workflow file name | `ci.yml` | The CI workflow, a run of which on the release PR's head, or on the commit it is built on, shows whether CI passed ([CI before the merge](#ci-before-the-merge)). One GitHub does not know counts as having no runs |
-| `--ci-job` | job name | `ci` | The release workflow's job that runs CI, by its `name`, else its id: the jobs the Actions API names so, or so followed by ` / ` or ` (` |
-| `--skip-ci-check` | flag | off | Merge though no run shows CI passing, printing what CI's state was; `make release-merge RELEASE_MERGE_SKIP_CI=1` passes it. Every other check still refuses |
+| `--ci-workflow` | workflow file name | `ci.yml` | The CI workflow, whose run on the staged merge must pass ([CI on the staged merge](#ci-on-the-staged-merge)). One GitHub does not know counts as having no runs |
+| `--ci-wait` | whole seconds, from 1 | `3600` | How long it waits for CI to pass on the staged merge before refusing; run again, it waits on the same merge |
+| `--ci-poll` | whole seconds, from 1 | `15` | How often it reads CI's state, and the refs, while it waits |
+| `--skip-ci-check` | flag | off | Stage nothing and push the merge straight to the target with no CI on it, printing a warning; a target that requires status checks refuses that push unless the merger may bypass them. `make release-merge RELEASE_MERGE_SKIP_CI=1` passes it. Every other check still refuses |
 | `--merged-wait` | whole seconds, from 1 | `120` | How long it waits, after the push, for GitHub to show the release PR merged as the merge commit, and again after a second merge that lands the release |
 | `--settle-wait` | whole seconds, from 1, less than `--merged-wait` | `10` | How long GitHub must keep showing the release PR closed unmerged, or open at a head other than the one merged, after the push before the tool lands the release itself. GitHub showed such a state for 0.2 to 1.2 seconds before marking a pull request merged in 13 of 14 pushes that merged it and deleted its branch (ashtonian/pkg#588) |
-| `--dry-run` | flag | off | Print the `git commit-tree` and `git push` commands the check allows instead of running them, refusing as the merge does while a rebuild of the release PR is to come or CI has not passed; `make release-merge RELEASE_MERGE_DRY_RUN=1` passes it |
+| `--dry-run` | flag | off | Push and delete nothing: with a merge staged, print CI's state on it and the landing push; otherwise print the `git commit-tree`, staging push and landing push commands the check allows, refusing as the merge does while a rebuild of the release PR is to come; `make release-merge RELEASE_MERGE_DRY_RUN=1` passes it |
 | git identity (git config) | `user.name`, `user.email` | none | Who the merge commit is made as, from the `--checkout` clone's effective git config. `release-merge.mjs` reads it (`git var`) before making the merge; without one it merges nothing |
 | commit signing (git config) | `user.signingkey`, and `gpg.format` | none | The key `git commit-tree -S` signs the merge with, from the `--checkout` clone's effective git config (`gpg.format ssh` for an SSH key; `gpg.program` or `gpg.ssh.program` when not the default). Without a key it can use, it merges nothing |
-| push access to `--remote` | git credentials | none | The merger's own credentials for pushing to the target branch and, when GitHub leaves the release PR unmerged, the release branch |
-| `GITHUB_TOKEN` (env) | string | `gh auth token`'s through make | As `--pull-request`'s above, and also `actions: read` for CI's runs and those that rebuild the release PR, and `pull-requests: write` to open a release PR in place of one GitHub closed unmerged and move its labels (a classic token needs `repo`) |
+| push access to `--remote` | git credentials | none | The merger's own credentials for pushing to `release-merge/**` and the target branch and, when GitHub leaves the release PR unmerged, the release branch |
+| `GITHUB_TOKEN` (env) | string | `gh auth token`'s through make | As `--pull-request`'s above, and also `actions: read` for CI's runs and those that rebuild the release PR, `checks: read` and `statuses: read` for the required checks on the staged merge, and `pull-requests: write` to open a release PR in place of one GitHub closed unmerged and move its labels (a classic token needs `repo`) |
 
 `select-publication.mjs`, the `select-publication` command:
 
@@ -1736,6 +1807,29 @@ jobs:
 One run at a time (`concurrency: release-please-pr`): a newer push's pending run
 replaces an older one's, so the last push writes the release PR last.
 
+#### CI workflow
+
+The consumer's CI workflow, `.github/workflows/ci.yml` as the release workflow
+above calls it, also runs on a push to `release-merge/**`, the merge
+`release-merge.mjs` stages ([CI on the staged merge](#ci-on-the-staged-merge)):
+
+```yaml
+on:
+  pull_request:
+  # release-merge.mjs stages the release PR's merge on release-merge/<N>; this
+  # run is the release's CI, and the checks it reports let the merge land on a
+  # main that requires them.
+  push:
+    branches: ['release-merge/**']
+  # The release workflow's ci job.
+  workflow_call:
+```
+
+Under go-ci-actions' change scope, a push to a new `release-merge/<N>` has no
+green run on that branch to measure from, so every job runs. Where the
+workflow's acceptance job records receipts, it records on that push too, and the
+release's push to main reuses the run (the README's Push acceptance).
+
 #### Pull request checks
 
 `check-commits` reads commits and the description, not the tree, so it runs in a
@@ -1817,14 +1911,14 @@ release-merge: release-tools
 A repository whose release files are not at the defaults passes `--config-file`
 and `--manifest-file` to `release-merge.mjs`, and `--manifest-file` to the
 release PR check; one whose workflows have other file names passes
-`--release-workflow` and `--release-pr-workflow`, and to both tools
-`--release-workflow`, `--ci-workflow` and `--ci-job`.
+`--release-workflow`, `--release-pr-workflow` and `--ci-workflow` to
+`release-merge.mjs`.
 
 ```bash
 make release-pr-check                        # the open release PR's merge into origin/main, checked; changes nothing
-make release-merge                           # the same check, then the merge at the head it passed
-make release-merge RELEASE_MERGE_DRY_RUN=1   # the check, then the commit and push commands it would run
-make release-merge RELEASE_MERGE_SKIP_CI=1   # the merge though CI has not passed, for a release that can't wait
+make release-merge                           # the same check, then the merge at the head it passed: staged, CI waited for, landed
+make release-merge RELEASE_MERGE_DRY_RUN=1   # the check, then CI's state on a staged merge, or the commands it would run
+make release-merge RELEASE_MERGE_SKIP_CI=1   # the merge pushed to main unstaged, with no CI, for a release that can't wait
 RELEASE_PLEASE=~/.cache/go-ci-actions/release-please
 GITHUB_TOKEN="$(gh auth token)" node "$RELEASE_PLEASE/run.mjs" --repo <owner>/<repo> --dry-run
 gh pr view <N> -R <owner>/<repo> --json body -q .body > "$TMPDIR/description.md"
@@ -1967,14 +2061,21 @@ check on the current branch, with a pull request's description.
   cannot read, or a workspace the go command cannot load, a workspace `go.sum`
   holding another checksum for a released `go.mod` included.
 - `release-merge.mjs`: the local merge ([Merging the release
-  PR](#merging-the-release-pr)); exit 0 merged, 1 refused with nothing merged, 2
-  when it cannot tell or cannot land the release.
-- `ci-verdict.mjs`: `ciVerdict(api, repository, {releasePr, head, target, branch,
-  releaseBranch, ciWorkflow, ciJob, releaseWorkflow})`, `{passed, text, remedy}`:
-  whether CI passed for a release PR, the run that says so, and what to do when
-  none does ([CI before the merge](#ci-before-the-merge)); it throws when the
-  Actions API can't be read. `CI_OPTIONS` and `parseCiOptions(values)`, the flags
-  that name CI, which `release-merge.mjs` and `check-release-sums.mjs` share.
+  PR](#merging-the-release-pr)); exit 0 merged, 1 refused with nothing merged
+  (CI that failed or has not passed on the staged merge included), 2 when it
+  cannot tell or cannot land the release.
+- `ci-verdict.mjs`: `requiredChecks(api, repository, branch)`, each
+  `{context, appId}` a push to `branch` must have passed, from its rulesets
+  (`GET …/rules/branches/<branch>`, paged) and its branch protection
+  (`GET …/branches/<branch>`, unless it enforces nothing);
+  `ciVerdict(api, repository, {commit, ciWorkflow, required})`,
+  `{state, text}`, `state` `passed`, `failed` or `pending`: whether CI passed on
+  the staged merge `commit`, by the newest run of `ciWorkflow` on it that says
+  something and by each of `required`, its check run (by name, and app when
+  given) or else its commit status ([CI on the staged
+  merge](#ci-on-the-staged-merge)); it throws when GitHub can't be read.
+  `CI_OPTIONS` and `parseCiOptions(values)`, `release-merge.mjs`'s
+  `--ci-workflow`.
 - `github-api.mjs`: `githubApi({apiUrl, token, fetchImpl, timeoutMs})`,
   `{url, get, find, post, remove}`: `url(endpoint, params)` the URL of a path
   below the API's base with `params` as its query, `get(endpoint, params)` the
@@ -1996,7 +2097,8 @@ check on the current branch, with a pull request's description.
   and returns the first answer `settled(pull, now)` gives other than
   `undefined`, throwing after `timeoutMs`, or at once for a read that fails
   other than by GitHub's own failure (a 5xx) or the request's deadline, which it
-  reads again;
+  reads again; `isTransient(err)`, whether a read failed that way, which
+  `release-merge.mjs` also reads again while it waits for CI;
   `awaitMergeCommit(api, repository, {number, timeoutMs, intervalMs, now, sleep})`,
   the commit GitHub shows the pull request merged as, read so until GitHub shows
   it merged;
@@ -2516,48 +2618,87 @@ the run with
   (`gh run watch <id> -R <owner>/<repo>`) and the release PR workflow run after
   them, then run it again. A run stuck `queued` or `waiting` holds every merge:
   let it finish or cancel it (`gh run cancel <id> -R <owner>/<repo>`).
-- **`error: CI failed for release PR #<N>: <run> on its head <sha> …`** or
-  **`… on its base <sha> on main failed in <jobs> …`** (`Error 1` from
-  `make release-merge`, dry run or not; a warning from the release PR check):
-  nothing merged. Open the run it links. If the code is wrong, fix it on main;
-  the release PR is rebuilt on the fix. If it is not (a runner lost, a test that
-  fails now and then), rerun the failed jobs
-  (`gh run rerun <id> -R <owner>/<repo> --failed`): a run's latest attempt is the
-  one that counts. Then run it again.
-- **`error: CI is still running for release PR #<N>: …`** (`Error 1`): wait for
-  the run it links (`gh run watch <id> -R <owner>/<repo>`), then run it again.
-- **`error: no run shows CI passing for release PR #<N>, on its head <sha> or its base <sha> on main: …`**
-  (`Error 1`): CI ran on neither commit, or each run of it was cancelled or
-  skipped, as when a failed `release-please` or `release-sums` job skips `ci`.
-  Run CI on the release PR with the `gh workflow run` the message prints, wait
-  for it, and run it again. `HTTP 422` from that command means the CI workflow
-  has no `workflow_dispatch` trigger. If CI did run there, its workflow or job
-  has another name: pass `--ci-workflow` and `--ci-job`.
-- **Releasing though CI has not passed**: `make release-merge
-  RELEASE_MERGE_SKIP_CI=1` skips this one refusal and prints what CI's state was.
-  The tags it leads to can't be taken back, so read the run's failure first.
-- **`release-merge failed: reading whether CI passed for release PR #<N>: GET …: HTTP <status>; nothing merged`**
-  (`Error 2`): the Actions API refused; a 403 or 404 is a token without
-  `actions: read` (`gh auth status`), or a `--release-workflow` that names no
-  workflow of the repository; a 5xx is GitHub's own, so run it again.
+- **`staged release PR #<N>'s merge <M> on release-merge/<N>, where CI runs on it`**,
+  then **`waiting for CI on <M>: …`**: the merge is staged and the tool waits for
+  CI on it, up to `--ci-wait`. Stopping it (Ctrl-C) leaves the merge staged;
+  running it again takes the same merge
+  (`release PR #<N>'s merge <M> is staged on release-merge/<N>`) and waits on.
+- **`error: CI failed on <M>: …`** (`Error 1` from `make release-merge`):
+  nothing merged, and the merge stays staged on `release-merge/<N>`. Open the run
+  or check it links. If the code is wrong, fix it on main; the release PR is
+  rebuilt on the fix, and the next run stages a new merge in place of this one.
+  If it is not (a runner lost, a test that fails now and then), rerun the failed
+  jobs (`gh run rerun <id> -R <owner>/<repo> --failed`): a run's latest attempt
+  is the one that counts. Then run it again; it lands the same merge once CI
+  passes.
+- **`error: CI has not passed on <M>, staged on release-merge/<N>, after <s> s: <state>. …`**
+  (`Error 1`): CI was still running, or had not started, when `--ci-wait` ran
+  out. Run it again to keep waiting on the same merge. With
+  `no run of ci.yml on <M> says anything yet`, the CI workflow did not run on
+  the staging push (`gh run list -R <owner>/<repo> -b release-merge/<N>` lists
+  nothing): it lacks `on: push: branches: ['release-merge/**']`, its file has
+  another name (pass `--ci-workflow`), or its run was cancelled. With
+  `'<check>' has not reported on <M>`, a check main requires comes from no job
+  that ran on the push: a job its rules name by another name than the run
+  shows, or a job the push skips.
+- **`deleting: …`**, then
+  **`error: <M>, staged on release-merge/<N>, is not the merge to release any more: main is at <X>, not <T>`**
+  or **`… release-please--branches--main is at <X>, not <H>`** (`Error 1`): main
+  or the release branch moved while the tool waited, so the staged merge would
+  land under another push or release a stale head, and the tool deleted its
+  branch. Wait for the release PR workflow run after the push
+  (`gh run list -R <owner>/<repo> -w release-pr.yml -L 1`), then run
+  `make release-merge` again. With **`… release-merge/<N> is at <X>, not <M>`**
+  and no deletion, another run of the tool restaged it: let that one finish.
+- **`warning: deleting release-merge/<N>, which stages the stale merge <M>, exited <status>; the next run replaces it`**:
+  the remote refused the deletion; read git's message above it. The next
+  staging push replaces the branch, or
+  `git push origin :refs/heads/release-merge/<N>` deletes it.
+- **`release PR #<N> is merged, so the merge release-merge/<N> stages for it lands nowhere`**
+  (or `closed`, or `gone`), then `deleting: …`: a run that stopped short of
+  landing left the branch, and its release PR is no longer open, so the tool
+  deleted it. Nothing is left to do.
+  **`warning: deleting release-merge/<N> exited <status>; the next run tries again`**
+  or **`warning: reading release PR #<N>, whose merge release-merge/<N> stages: …; it stays`**:
+  read git's or GitHub's message; the next run tries again.
+- **Releasing without CI**: `make release-merge RELEASE_MERGE_SKIP_CI=1` stages
+  nothing and pushes the merge straight to main, printing
+  `warning: merging without CI (--skip-ci-check): …`. A main whose rules require
+  status checks refuses that push
+  (`GH013 … Required status check "<check>" is expected`) unless the merger may
+  bypass them. The tags it leads to can't be taken back, so read CI's failure
+  first.
+- **`release-merge failed: reading the status checks main requires: GET …: HTTP <status>`**
+  (`Error 2`): nothing staged or merged. A 403 or 404 is a token that cannot
+  read the repository's rules or branch (`gh auth status`); a 5xx is GitHub's
+  own, so run it again.
+- **`release-merge failed: reading CI's state on the staged merge <M>: GET …: HTTP <status>`**
+  (`Error 2`): the merge stays staged. A 403 is a token without `actions: read`,
+  `checks: read` or `statuses: read` (`gh auth status`); fix it and run it
+  again. GitHub's own failures (a 5xx, a timeout) are read again while the tool
+  waits, and end here only as the wait's last state.
 - **`release-merge failed: reading the workflow runs that would rebuild release PR #<N>: GET …: HTTP <status>; nothing merged`**
   (`Error 2`): the Actions API refused; a 403 or 404 is a token without
   `actions: read` (`gh auth status`), or a `--release-workflow` or
   `--release-pr-workflow` that names no workflow of the repository; a 5xx is
   GitHub's own, so run it again.
-- **`error: GitHub refused the merge's push: main is at <X>, not <Y>, the main the check read`**
+- **`error: GitHub refused staging the merge: …`** or
+  **`error: GitHub refused the merge's push: main is at <X>, not <Y>, the main the check read`**
   or
   **`… release-please--branches--main is at <X>, not <Y>, the head the check passed`**
-  (`Error 1`): another push moved that ref between the check and the merge's
-  push, and the remote refused the whole push, so nothing merged and the release
-  PR is open as it was. A push to main has made the release PR stale: wait for
+  (`Error 1`): another push moved that ref between the check and the push, and
+  the remote refused the whole push, so nothing was staged or merged and the
+  release PR is open as it was. With **`… release-merge/<N> is at <X>, not <Y>`**,
+  another run of the tool staged a merge meanwhile: let that one finish. A push to main has made the release PR stale: wait for
   the release PR workflow run after it
   (`gh run list -R <owner>/<repo> -w release-pr.yml -L 1`), then run
   `make release-merge` again. A rebuild of the release PR means a release PR
   workflow run was finishing: wait for it, then run it again.
-- **`error: GitHub refused the merge's push: git push exited <status>, and both refs are where the check read them`**
+- **`error: GitHub refused staging the merge: git push exited <status>, and every ref is where the check read it`**
+  or **`error: GitHub refused the merge's push: …`** with the same ending
   (`Error 1`): git could not push at all (credentials without push access to
-  main, the network, a server-side rule); read git's own message above it, fix
+  `release-merge/**` or main, the network, a server-side rule, such as a
+  required check the staged merge lacks); read git's own message above it, fix
   that, and run it again.
 - **`release-merge failed: reading origin's refs after pushing release PR #<N>'s merge <M> (git push exited <status>): …`**
   (`Error 2`): the remote stopped answering after the push, so whether it merged
@@ -2602,7 +2743,8 @@ the run with
 - **`GitHub has shown release PR #<N> closed unmerged for <s> s since its merge <M> landed on main; GitHub reopens no pull request whose head is in main, so a new release PR takes its place`**,
   then `moving its branch: …`,
   `opened release PR #<P> from release-please--branches--main at <H>, with #<N>'s title, description and labels`,
-  `merging: …` and
+  `staging: …`, `staged release PR #<P>'s merge <L> on release-merge/<P>, where CI runs on it`,
+  `CI passed on <L>: …`, `merging: …` and
   `merged release PR #<P> as <L> onto <M>, in place of release PR #<N>` (exit
   0): GitHub closed the release PR unmerged as its merge landed, because
   something deleted the release branch before GitHub took in the push to main,
@@ -2613,7 +2755,8 @@ the run with
   with the command the warning prints, or the `release-please` job of `<M>` may
   wait for #<N> until `merged-wait` and fail.
 - **`GitHub has shown release PR #<N> at <X>, not <head>, for <s> s since its merge <M> landed on main: release-please--branches--main moved as the merge landed; merging that head, which holds the merge's tree, onto <M>`**,
-  then `merging: …` and `merged release PR #<N> as <L> onto <M>` (exit 0): a
+  then `staging: …`, `staged release PR #<N>'s merge <L> on release-merge/<N>, where CI runs on it`,
+  `CI passed on <L>: …`, `merging: …` and `merged release PR #<N> as <L> onto <M>` (exit 0): a
   rebuild of the release PR landed with the merge's push, and GitHub's pull
   request followed it. The rebuild, made on the main the check read, releases
   what `<M>` does, so the tool merged it onto `<M>`, and release-please tags
@@ -2658,9 +2801,11 @@ and `gh run list -R <owner>/<repo> -w release-pr.yml -L 3`:
      and take the label off #<N>,
      `gh pr edit <N> -R <owner>/<repo> --remove-label 'autorelease: pending'`.
   4. Merge the open one, `<P>`:
-     `m=$(git commit-tree -S -p <M> -p $h -m '<title> (#<P>)' '<M>^{tree}')`,
+     `m=$(git commit-tree -S -p <M> -p $h -m '<title> (#<P>)' '<M>^{tree}')`;
+     stage it, `git push origin $m:refs/heads/release-merge/<P>`, and wait for
+     CI to pass on it (`gh run list -R <owner>/<repo> -b release-merge/<P>`);
      then
-     `git push --atomic --force-with-lease=refs/heads/main:<M> --force-with-lease=refs/heads/release-please--branches--main:$h origin $m:refs/heads/main $h:refs/heads/release-please--branches--main`,
+     `git push --atomic --force-with-lease=refs/heads/main:<M> --force-with-lease=refs/heads/release-please--branches--main:$h --force-with-lease=refs/heads/release-merge/<P>:$m origin $m:refs/heads/main $h:refs/heads/release-please--branches--main :refs/heads/release-merge/<P>`,
      and read `gh pr view <P> -R <owner>/<repo> --json state,mergeCommit` until
      it shows the release PR merged as `$m`. A merged `<P>` may still need the
      `release-please` job of `<M>` rerun.
@@ -2880,8 +3025,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   the `release-pr` run that first builds the release PR with it checks that
   build, so a token whose commits GitHub does not commit as `web-flow` and
   verify fails that run.
-- **The local merge.** `release-merge.mjs` pushes to main with the merger's own
-  git credentials and signs the merge with the merger's own key, neither of
+- **The local merge.** `release-merge.mjs` pushes to `release-merge/<N>` and to
+  main with the merger's own git credentials and signs the merge with the
+  merger's own key, neither of
   which it reads or logs. It reads GitHub's API with `GITHUB_TOKEN`
   (`gh auth token`'s through make), and with that token alone opens a release PR
   in place of one GitHub closed unmerged and moves its labels, never logging it.
@@ -2928,10 +3074,14 @@ titled `Release notes`, naming a commit (short sha and subject) or
 - `check-release-sums.mjs`: the checks' command: `check-release-sums`',
   `release-pr`'s build check and the local release PR check.
 - `release-merge.mjs`: the local merge: the open release PR from the pulls API,
-  the check, the signed merge commit, the refusal while a run that rebuilds the
-  release PR is to come, the leased atomic push that keeps the release branch,
+  the staging branches of release PRs no longer open deleted, the check, the
+  status checks main requires, the signed merge commit or the one already
+  staged, the refusal while a run that rebuilds the release PR is to come, the
+  leased atomic staging push to `release-merge/<N>`, the wait for CI on the
+  staged merge while main and the release branch stay put, the leased atomic
+  landing push that keeps the release branch and deletes the staging branch,
   the wait for GitHub to show the release PR merged, and the landing of a
-  release GitHub left unmerged.
+  release GitHub left unmerged, staged as the first.
 - `merged-release.mjs`: `releaseLabels`, `mergedPullRequestNumber`,
   `isReleasePullRequest`, `watchPullRequest`, `awaitMergeCommit`,
   `awaitPushedRelease`, `parseWait`, `parseMergedWait`: the release PR a pushed
@@ -2944,8 +3094,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
   `runJobs`, `JOBS`, `SELECTED_STEP`: whether a commit's runs of the workflow
   publish the release tagged at it, which runs of a workflow have yet to
   complete, and a commit's runs and their jobs, from the Actions API.
-- `ci-verdict.mjs`: `ciVerdict`, `parseCiOptions`, `CI_OPTIONS`: whether CI
-  passed for what a release PR releases.
+- `ci-verdict.mjs`: `requiredChecks`, `ciVerdict`, `parseCiOptions`,
+  `CI_OPTIONS`: the status checks main requires, and whether CI passed on a
+  staged merge.
 - `registry.mjs`: `registryHasVersion`: whether an npm registry holds a package
   version.
 - `select-publication.mjs`: the `select-publication` command and its step
@@ -3099,10 +3250,15 @@ titled `Release notes`, naming a commit (short sha and subject) or
   release PR with its title, description and labels; a push that lands on the
   merge; a rebuild that lands with the merge, with the merge's tree and without;
   another push to main or a rebuild before or as the push lands, merging
-  nothing; a run that rebuilds the release PR still to come refusing the merge
-  and the dry run; CI's result on the release PR's head, then on the commit it
-  is built on, by its CI jobs alone, for each way a run can end, under other
-  names, skipped by flag and unreadable; the wait through an open, a closed
+  nothing; another push to main or a rebuild before or as the staging push
+  lands, staging nothing or deleting the stale merge's branch; a run that
+  rebuilds the release PR still to come refusing the merge and the dry run; CI
+  on the staged merge, its workflow's run and the checks main's rulesets and
+  branch protection require, for each way a run or check can end, a check from
+  another app, a commit status, under another workflow name, waited out and
+  unreadable; a second run landing the merge the first staged, or staging a
+  stale one again; the staging branches of release PRs no longer open deleted;
+  `--skip-ci-check` pushing unstaged; the wait through an open, a closed
   unmerged or a failed read, and a merge it never shows or shows as another
   commit; a merger who cannot sign or has no git identity; the dry run; each
   refusal pushing nothing and writing nothing to GitHub; answers it cannot read

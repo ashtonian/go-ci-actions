@@ -4,10 +4,8 @@
 // commits' after release-please runs, from the release workflow.
 //
 //   node check-release-sums.mjs --pull-request [--build-only] [--repo owner/name] [--remote origin] [--branch <default branch>] [--manifest-file <file>]
-//     [--release-workflow release-please.yml] [--ci-workflow ci.yml] [--ci-job ci]
 //   node check-release-sums.mjs [--pushed <before>..<after> [--release-shas <json>]] [--release-commit <sha>…] [--manifest-file <file>]
 import { parseArgs } from 'node:util';
-import { CI_OPTIONS, ciVerdict, parseCiOptions } from './ci-verdict.mjs';
 import { GITHUB_API_URL, githubApi } from './github-api.mjs';
 import { annotation } from './outputs.mjs';
 import {
@@ -28,7 +26,6 @@ function parseOptions() {
       'release-commit': { type: 'string', multiple: true, default: [] },
       pushed: { type: 'string' },
       'release-shas': { type: 'string' },
-      ...CI_OPTIONS,
       remote: { type: 'string', default: 'origin' },
       // The release PR's target; the repository's default branch unless given.
       branch: { type: 'string' },
@@ -40,7 +37,6 @@ function parseOptions() {
   if (values['pull-request'] === releaseCommits) throw new Error(USAGE);
   if (values['build-only'] && !values['pull-request']) throw new Error('--build-only checks the release PR: give it with --pull-request');
   if (values['pull-request'] && !/^[^/\s]+\/[^/\s]+$/.test(values.repo ?? '')) throw new Error(`--pull-request reads the release PR's commits from GitHub: give --repo owner/name, or set GITHUB_REPOSITORY (got ${JSON.stringify(values.repo)})`);
-  values.ci = parseCiOptions(values);
   if (values.pushed !== undefined) values.pushed = parsePushed(values.pushed);
   const tagged = values['release-shas'];
   values['release-shas'] = parseReleaseShas(tagged);
@@ -65,7 +61,6 @@ async function main() {
     const verdict = releasePullRequestVerdict(result, { ...options, buildOnly: args['build-only'] });
     if (!verdict.ok) return fail(verdict.text, 'release PR');
     console.log(verdict.text);
-    if (!args['build-only']) await reportCi(api, args, options, result);
     return;
   }
 
@@ -96,21 +91,6 @@ async function main() {
       console.log(`go.work.sum at ${result.commit} holds ${heldSums(result)}`);
     }
   }
-}
-
-// reportCi says whether CI passed for the release PR the check passed, as
-// release-merge.mjs will ask. It fails nothing: CI can still be running when
-// the check runs, or run the check itself.
-async function reportCi(api, args, options, { head, target }) {
-  let text;
-  try {
-    const verdict = await ciVerdict(api, args.repo, { releasePr: 'the release PR', head, target, branch: options.branch, releaseBranch: options.releaseBranch, ...args.ci });
-    if (verdict.passed) return console.log(verdict.text);
-    text = verdict.text;
-  } catch (err) {
-    text = `whether CI passed for the release PR could not be read (${err.message})`;
-  }
-  console.log(annotation('warning', 'release PR', `${text}. release-merge.mjs merges it only once CI has passed`));
 }
 
 // pushedCommits lists the commits to check for a push as { commit, paths },

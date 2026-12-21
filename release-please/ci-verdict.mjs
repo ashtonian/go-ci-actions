@@ -1,102 +1,135 @@
-// Whether CI passed for what a release PR releases, read from GitHub's
-// Actions API (docs/release-please.md, "Merging the release PR"). The release
-// tags the tree of the release PR's head, so a run of the CI workflow there
-// tested exactly that; main at the commit the release PR is built on differs
-// from it by the version changes alone, and the release workflow runs CI
-// there on every push.
+// Whether CI passed on a merge release-merge.mjs staged, read from GitHub's
+// API (docs/release-please.md, "CI on the staged merge"): the CI workflow's
+// run on that commit, and every status check a push to the target branch
+// must have passed. The staged merge is the commit that lands, so its checks
+// are the release's, and a branch that requires them takes its push.
 import { HttpError } from './github-api.mjs';
 import { WORKFLOW_FILE } from './publication.mjs';
-import { commitRuns, runJobs } from './runs.mjs';
+import { commitRuns } from './runs.mjs';
 
-// The flags that name a repository's CI, at the documented workflows' names.
+// The flag that names a repository's CI workflow, at the documented name.
 export const CI_OPTIONS = {
   'ci-workflow': { type: 'string', default: 'ci.yml' },
-  'ci-job': { type: 'string', default: 'ci' },
-  'release-workflow': { type: 'string', default: 'release-please.yml' },
 };
 
 export function parseCiOptions(values) {
-  for (const name of ['ci-workflow', 'release-workflow']) {
-    if (!WORKFLOW_FILE.test(values[name])) throw new Error(`--${name} takes a workflow's file name, such as ${CI_OPTIONS[name].default}, not ${JSON.stringify(values[name])}`);
-  }
-  if (values['ci-job'].trim() === '') throw new Error("--ci-job takes the name of the release workflow's job that runs CI, such as ci");
-  return { ciWorkflow: values['ci-workflow'], ciJob: values['ci-job'], releaseWorkflow: values['release-workflow'] };
+  const name = values['ci-workflow'];
+  if (!WORKFLOW_FILE.test(name)) throw new Error(`--ci-workflow takes a workflow's file name, such as ${CI_OPTIONS['ci-workflow'].default}, not ${JSON.stringify(name)}`);
+  return { ciWorkflow: name };
 }
 
 const FAILED = ['failure', 'timed_out', 'startup_failure'];
+// The conclusions GitHub takes for a required check.
+const CHECK_PASSED = ['success', 'neutral', 'skipped'];
 const inWords = state => state.replaceAll('_', ' ');
+const PER_PAGE = 100;
 
-// ciVerdict returns {passed, text, remedy}: whether CI passed for releasePr
-// (the release PR in words) at head, built on target, a commit of branch,
-// which run says so, and what to do when none does. The newest run that says anything decides, on
-// head first and on target when none on head does: a run that was cancelled or
-// skipped says nothing. An answer that can't be read throws.
-export async function ciVerdict(api, repository, { releasePr, head, target, branch, releaseBranch, ciWorkflow, ciJob, releaseWorkflow }) {
-  const silent = [];
-  const places = [
-    { commit: head, at: 'its head', where: `its head ${head}` },
-    { commit: target, at: 'its base', where: `its base ${target} on ${branch}` },
-  ];
-  for (const { commit, at, where } of places) {
-    const runs = await ciRuns(api, repository, commit, { ciWorkflow, releaseWorkflow });
-    for (const run of runs) {
-      const { state, detail } = await runState(api, repository, run, { ciJob, releaseWorkflow });
-      const what = run.workflow === releaseWorkflow ? `the ${ciJob} job of ${run.workflow} run ${run.id}` : `${run.workflow} run ${run.id}`;
-      if (state === 'passed') return { passed: true, text: `CI passed for ${releasePr}: ${what} on ${where} (${run.html_url})` };
-      if (state === 'running') {
-        return { passed: false, text: `CI is still running for ${releasePr}: ${what} on ${where} ${detail} (${run.html_url})`, remedy: 'Wait for it, then run it again' };
-      }
-      if (state === 'failed') {
-        return { passed: false, text: `CI failed for ${releasePr}: ${what} on ${where} ${detail} (${run.html_url})`, remedy: `Fix what failed on ${branch}, or rerun the run if the code was not at fault, then run it again` };
-      }
-      silent.push(`${what} on ${at} ${detail} (${run.html_url})`);
-    }
-  }
-  const found = silent.length > 0 ? silent.join('; ') : `${ciWorkflow} ran on neither, nor did the ${ciJob} job of ${releaseWorkflow}`;
-  return {
-    passed: false,
-    text: `no run shows CI passing for ${releasePr}, on its head ${head} or its base ${target} on ${branch}: ${found}`,
-    remedy: `Run CI on what it releases with gh workflow run ${ciWorkflow} -R ${repository} --ref ${releaseBranch}, then run it again. If this repository names its CI otherwise, give --ci-workflow and --ci-job`,
+// requiredChecks lists the status checks a push to branch must have passed,
+// each {context, appId}, appId the GitHub App it must come from or undefined
+// for any: those the branch's rulesets require (GET …/rules/branches/<branch>)
+// and those its branch protection requires (GET …/branches/<branch>).
+export async function requiredChecks(api, repository, branch) {
+  const required = [];
+  const add = (context, appId) => {
+    if (typeof context !== 'string' || context === '') return;
+    const id = Number.isInteger(appId) ? appId : undefined;
+    if (!required.some(check => check.context === context && check.appId === id)) required.push({ context, appId: id });
   };
-}
-
-// The runs that can speak for commit, newest attempt first: the CI workflow's
-// own, whatever started them, and the release workflow's.
-async function ciRuns(api, repository, commit, { ciWorkflow, releaseWorkflow }) {
-  const runs = [];
-  for (const workflow of new Set([ciWorkflow, releaseWorkflow])) {
-    const listed = await commitRuns(api, repository, workflow, commit).catch(err => {
-      // A repository can run CI in its release workflow alone.
-      if (workflow !== releaseWorkflow && err instanceof HttpError && err.status === 404) return [];
-      throw err;
-    });
-    runs.push(...listed.map(run => ({ ...run, workflow })));
+  const endpoint = `repos/${repository}/rules/branches/${branch}`;
+  for (let page = 1; ; page++) {
+    const query = { per_page: PER_PAGE, page };
+    const rules = await api.get(endpoint, query);
+    if (!Array.isArray(rules)) throw new Error(`GET ${api.url(endpoint, query)}: the answer is not a list`);
+    for (const rule of rules) {
+      if (rule?.type !== 'required_status_checks') continue;
+      for (const check of rule.parameters?.required_status_checks ?? []) add(check?.context, check?.integration_id);
+    }
+    if (rules.length < PER_PAGE) break;
   }
-  return runs.sort((a, b) => Date.parse(b.run_started_at) - Date.parse(a.run_started_at));
-}
-
-// What a run says of its commit: {state, detail}, state 'passed', 'failed',
-// 'running' or 'silent'. The release workflow's run is read by its CI job
-// alone, since a failed publication fails the run without the code being
-// wrong.
-async function runState(api, repository, run, { ciJob, releaseWorkflow }) {
-  if (run.status !== 'completed') return { state: 'running', detail: `is ${inWords(run.status)}` };
-  if (run.workflow !== releaseWorkflow) {
-    if (run.conclusion === 'success') return { state: 'passed' };
-    if (FAILED.includes(run.conclusion)) return { state: 'failed', detail: `concluded ${inWords(run.conclusion)}` };
-    return { state: 'silent', detail: `was ${inWords(run.conclusion)}` };
+  const protection = (await api.get(`repos/${repository}/branches/${branch}`))?.protection?.required_status_checks;
+  if (protection !== undefined && protection.enforcement_level !== 'off') {
+    // checks names each context with its app; contexts is the older list.
+    const checks = Array.isArray(protection.checks) && protection.checks.length > 0
+      ? protection.checks
+      : (protection.contexts ?? []).map(context => ({ context }));
+    for (const check of checks) add(check?.context, check?.app_id);
   }
-  const jobs = (await runJobs(api, repository, run.id)).filter(job => isCiJob(job.name, ciJob));
-  if (jobs.length === 0) return { state: 'silent', detail: 'did not run' };
-  const failed = jobs.filter(job => FAILED.includes(job.conclusion));
-  if (failed.length > 0) return { state: 'failed', detail: `failed in ${failed.map(job => job.name).join(', ')}` };
-  // A job CI's own change scope leaves out is skipped in a run that passed.
-  const other = jobs.find(job => job.conclusion !== 'success' && job.conclusion !== 'skipped');
-  if (other !== undefined) return { state: 'silent', detail: `was ${inWords(other.conclusion)}` };
-  if (jobs.every(job => job.conclusion === 'skipped')) return { state: 'silent', detail: 'was skipped' };
-  return { state: 'passed' };
+  return required;
 }
 
-// The jobs API names a called workflow's jobs "<job> / <its job>" and a
-// matrix's "<job> (<values>)".
-const isCiJob = (name, ciJob) => name === ciJob || name.startsWith(`${ciJob} / `) || name.startsWith(`${ciJob} (`);
+// ciVerdict returns {state, text}: whether CI passed on commit, state
+// 'passed', 'failed' or 'pending', with what says so. CI passed once the
+// newest run of ciWorkflow on commit that says anything passed and every
+// check of required (requiredChecks) passed there; it failed once either
+// failed; anything else, a run or check yet to start or finish included, is
+// pending. An answer that can't be read throws.
+export async function ciVerdict(api, repository, { commit, ciWorkflow, required }) {
+  const states = [await workflowState(api, repository, commit, ciWorkflow)];
+  if (required.length > 0) {
+    const statuses = await commitStatuses(api, repository, commit);
+    for (const check of required) states.push(await checkState(api, repository, commit, check, statuses));
+  }
+  const failed = states.filter(state => state.state === 'failed');
+  if (failed.length > 0) return { state: 'failed', text: `CI failed on ${commit}: ${failed.map(state => state.text).join('; ')}` };
+  const pending = states.filter(state => state.state === 'pending');
+  if (pending.length > 0) return { state: 'pending', text: pending.map(state => state.text).join('; ') };
+  const [run, ...checks] = states;
+  const passedChecks = checks.length === 0 ? '' : `, with the required checks ${checks.map(state => state.text).join(', ')}`;
+  return { state: 'passed', text: `CI passed on ${commit}: ${run.text}${passedChecks}` };
+}
+
+// What the newest run of workflow on commit that says anything says, newest
+// attempt first: a run cancelled or skipped says nothing. A CI workflow
+// GitHub does not know has no runs.
+async function workflowState(api, repository, commit, workflow) {
+  const runs = await commitRuns(api, repository, workflow, commit).catch(err => {
+    if (err instanceof HttpError && err.status === 404) return [];
+    throw err;
+  });
+  runs.sort((a, b) => Date.parse(b.run_started_at) - Date.parse(a.run_started_at));
+  const silent = [];
+  for (const run of runs) {
+    const what = `${workflow} run ${run.id} (${run.html_url})`;
+    if (run.status !== 'completed') return { state: 'pending', text: `${workflow} run ${run.id} is ${inWords(run.status)} (${run.html_url})` };
+    if (run.conclusion === 'success') return { state: 'passed', text: what };
+    if (FAILED.includes(run.conclusion)) return { state: 'failed', text: `${workflow} run ${run.id} concluded ${inWords(run.conclusion)} (${run.html_url})` };
+    silent.push(`run ${run.id} was ${inWords(run.conclusion)}`);
+  }
+  const said = silent.length > 0 ? `: ${silent.join(', ')}` : '';
+  return { state: 'pending', text: `no run of ${workflow} on ${commit} says anything yet${said}` };
+}
+
+// The commit statuses on commit, the latest of each context.
+async function commitStatuses(api, repository, commit) {
+  const endpoint = `repos/${repository}/commits/${commit}/status`;
+  const query = { per_page: PER_PAGE };
+  const combined = await api.get(endpoint, query);
+  if (!Array.isArray(combined?.statuses)) throw new Error(`GET ${api.url(endpoint, query)}: no statuses list`);
+  return combined.statuses;
+}
+
+// What GitHub shows for required check {context, appId} on commit: its
+// newest check run of that name, from that app when appId is given, else its
+// commit status of that context, which no app id ties to an app.
+async function checkState(api, repository, commit, { context, appId }, statuses) {
+  const named = `'${context}'`;
+  const endpoint = `repos/${repository}/commits/${commit}/check-runs`;
+  const query = { check_name: context, filter: 'latest', per_page: PER_PAGE };
+  const listed = await api.get(endpoint, query);
+  if (!Array.isArray(listed?.check_runs)) throw new Error(`GET ${api.url(endpoint, query)}: no check_runs list`);
+  const runs = listed.check_runs
+    .filter(run => run?.name === context && (appId === undefined || run.app?.id === appId))
+    .sort((a, b) => Date.parse(b.started_at ?? 0) - Date.parse(a.started_at ?? 0));
+  const [run] = runs;
+  if (run !== undefined) {
+    if (run.status !== 'completed') return { state: 'pending', text: `${named} is ${inWords(run.status)} (${run.html_url})` };
+    if (CHECK_PASSED.includes(run.conclusion)) return { state: 'passed', text: `${named} (${run.html_url})` };
+    return { state: 'failed', text: `${named} concluded ${inWords(run.conclusion ?? 'without a conclusion')} (${run.html_url})` };
+  }
+  const status = appId === undefined ? statuses.find(item => item?.context === context) : undefined;
+  if (status?.state === 'success') return { state: 'passed', text: `${named} (${status.target_url ?? 'a commit status'})` };
+  if (status?.state === 'failure' || status?.state === 'error') return { state: 'failed', text: `${named} is ${status.state} (${status.target_url ?? 'a commit status'})` };
+  if (status?.state === 'pending') return { state: 'pending', text: `${named} is pending (${status.target_url ?? 'a commit status'})` };
+  const from = appId === undefined ? '' : ` from app ${appId}`;
+  return { state: 'pending', text: `${named}${from} has not reported on ${commit}` };
+}

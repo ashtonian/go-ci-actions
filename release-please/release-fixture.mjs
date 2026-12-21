@@ -68,20 +68,22 @@ export const pullRequest = (head, { number = PULL_NUMBER, labels = [RELEASE_LABE
   labels: labels.map(name => ({ name })),
 });
 
-// The release workflow's push run on commit, whose ci job passed.
-export const PASSING_RUN = 90;
-export const passingRun = commit => ({
-  workflow: 'release-please.yml',
-  id: PASSING_RUN,
-  name: 'release-please',
-  status: 'completed',
-  conclusion: 'success',
+// The CI workflow's push run on commit, pushed to branch, as state gives its
+// status and conclusion: the run of a merge release-merge.mjs stages on
+// release-merge/<number>.
+export const STAGED_RUN = 90;
+export const stagedRun = (commit, branch, state) => ({
+  workflow: 'ci.yml',
+  id: STAGED_RUN,
+  name: 'ci',
   event: 'push',
-  head_branch: 'main',
+  head_branch: branch,
   head_sha: commit,
   run_started_at: '2026-01-01T00:00:00Z',
-  jobs: [{ name: 'ci / test', status: 'completed', conclusion: 'success' }],
+  ...state,
 });
+// The app GitHub Actions reports its jobs' check runs as.
+export const ACTIONS_APP = 15368;
 
 // scratch builds the workspace, its release-please config and manifest at
 // configFile and manifestFile.
@@ -107,9 +109,19 @@ export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DE
   // moves of main and of the release branch in (below); runs are the Actions
   // runs the runs API lists, each {workflow (its file), id, status, event,
   // head_branch} with, where a test reads them, head_sha, conclusion,
-  // run_started_at and jobs, the jobs API's answer for it; and mainPasses has
-  // the release workflow's push run on each commit of main pass its ci job.
-  const github = { variable: undefined, pulls: undefined, status: undefined, rewrite: undefined, refuse: undefined, handles: 'main first', runs: [], mainPasses: true };
+  // run_started_at and jobs, the jobs API's answer for it; staged is the
+  // {status, conclusion} of the CI workflow's push run (stagedRun) on each
+  // commit a release-merge/* branch holds, none when undefined; required are
+  // the status checks main's rulesets require (GET …/rules/branches/main),
+  // each a context or {context, integration_id}, and protection, when set,
+  // GET …/branches/main's protection; checks are the check runs, each {sha,
+  // name, status, conclusion, app, started_at}, and statuses the commit
+  // statuses, each {sha, context, state}. A sha (or head_sha) of 'staged' is
+  // any commit a release-merge/* branch holds.
+  const github = {
+    variable: undefined, pulls: undefined, status: undefined, rewrite: undefined, refuse: undefined, handles: 'main first', runs: [],
+    staged: { status: 'completed', conclusion: 'success' }, required: [], protection: undefined, checks: [], statuses: [],
+  };
 
   // The pull requests from the release branch into main, by number, as
   // GitHub keeps them: release PR PULL_NUMBER once releasePullRequest builds
@@ -185,13 +197,27 @@ export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DE
     return { body: pull.labels.map(name => ({ name })) };
   };
   const runJobs = id => {
-    const jobs = [passingRun(), ...github.runs].find(run => run.id === id)?.jobs ?? [];
+    const jobs = github.runs.find(run => run.id === id)?.jobs ?? [];
     return { total_count: jobs.length, jobs };
+  };
+  // The release-merge/* branch that holds commit, if one does.
+  const stagedOn = commit => remoteGit('for-each-ref', '--format=%(objectname) %(refname:lstrip=2)', 'refs/heads/release-merge/')
+    .split('\n').filter(Boolean).map(line => line.split(' ')).find(([sha]) => sha === commit)?.[1];
+  // Whether sha, as a test gives it, names commit.
+  const names = (sha, commit) => sha === commit || (sha === 'staged' && commit !== undefined && stagedOn(commit) !== undefined);
+  // The check runs the checks API lists on commit named name, each linked by
+  // its place in checks.
+  const commitCheckRuns = (commit, name) => {
+    const runs = github.checks.map((run, i) => ({ run, i })).filter(({ run }) => names(run.sha, commit) && run.name === name)
+      .map(({ run: { sha, ...run }, i }) => ({ app: { id: ACTIONS_APP }, started_at: '2026-01-01T00:00:10Z', ...run, head_sha: commit, html_url: `https://github.com/${REPOSITORY}/runs/${i + 1}` }));
+    return { total_count: runs.length, check_runs: runs };
   };
   // The runs the Actions API lists for workflow, as its query filters them.
   const workflowRuns = (workflow, query) => {
-    const passing = github.mainPasses && query.head_sha !== undefined && inMain(query.head_sha) ? [passingRun(query.head_sha)] : [];
-    const runs = [...passing, ...github.runs].filter(run => run.workflow === workflow
+    const branch = github.staged !== undefined && query.head_sha !== undefined ? stagedOn(query.head_sha) : undefined;
+    const staged = branch === undefined ? [] : [stagedRun(query.head_sha, branch, github.staged)];
+    const given = github.runs.map(run => (run.head_sha === 'staged' && names('staged', query.head_sha) ? { ...run, head_sha: query.head_sha } : run));
+    const runs = [...staged, ...given].filter(run => run.workflow === workflow
       && (query.head_sha === undefined || run.head_sha === query.head_sha)
       && (query.status === undefined || run.status === query.status)
       && (query.event === undefined || run.event === query.event)
@@ -237,6 +263,22 @@ export function scratch(t, { configFile = DEFAULT_CONFIG_FILE, manifestFile = DE
     if (runs) return { body: workflowRuns(decodeURIComponent(runs[1]), Object.fromEntries(url.searchParams)) };
     const jobs = new RegExp(`^/repos/${REPOSITORY}/actions/runs/(\\d+)/jobs$`).exec(url.pathname);
     if (jobs) return { body: runJobs(Number(jobs[1])) };
+    const checkRuns = new RegExp(`^/repos/${REPOSITORY}/commits/([0-9a-f]{40})/check-runs$`).exec(url.pathname);
+    if (checkRuns) return { body: commitCheckRuns(checkRuns[1], url.searchParams.get('check_name')) };
+    const statuses = new RegExp(`^/repos/${REPOSITORY}/commits/([0-9a-f]{40})/status$`).exec(url.pathname);
+    if (statuses) {
+      const listed = github.statuses.filter(status => names(status.sha, statuses[1])).map(({ sha, ...status }) => status);
+      return { body: { state: listed.length === 0 ? 'pending' : listed[0].state, total_count: listed.length, statuses: listed } };
+    }
+    if (url.pathname === `/repos/${REPOSITORY}/rules/branches/main`) {
+      if (github.required.length === 0) return { body: [] };
+      const checks = github.required.map(check => (typeof check === 'string' ? { context: check } : check));
+      return { body: [{ type: 'required_status_checks', ruleset_source_type: 'Repository', ruleset_source: REPOSITORY, ruleset_id: 1, parameters: { required_status_checks: checks } }] };
+    }
+    if (url.pathname === `/repos/${REPOSITORY}/branches/main`) {
+      const off = { enabled: false, required_status_checks: { enforcement_level: 'off', contexts: [], checks: [] } };
+      return { body: { name: 'main', protected: github.protection !== undefined, protection: github.protection ?? off } };
+    }
     if (url.pathname === `/repos/${REPOSITORY}/pulls`) {
       const query = Object.fromEntries(url.searchParams);
       const owner = REPOSITORY.split('/')[0];
