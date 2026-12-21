@@ -255,6 +255,7 @@ class AcceptanceTests(Harness):
         self.assertEqual(api.calls, [
             ("actions/workflows/ci.yml/runs",
              {"head_sha": self.fixture.base, "branch": "main", "status": "success", "per_page": 100}),
+            ("actions/workflows/ci.yml/runs", {"head_sha": self.fixture.merge, "event": "push", "per_page": 100}),
             ("actions/workflows/ci.yml/runs", {"head_sha": self.fixture.head, "per_page": 100}),
             ("git/commits/" + self.fixture.pull_merge, {}),
             ("actions/runs/41/jobs", {"filter": "latest", "per_page": 100, "page": 1})])
@@ -478,6 +479,7 @@ class AcceptanceTests(Harness):
                 self.assertEqual([call for call in api.calls if call[0].startswith("actions/workflows/")], [
                     ("actions/workflows/trunk.yml/runs",
                      {"head_sha": self.fixture.base, "branch": "main", "status": "success", "per_page": 100}),
+                    ("actions/workflows/ci.yml/runs", {"head_sha": self.fixture.merge, "event": "push", "per_page": 100}),
                     ("actions/workflows/ci.yml/runs", {"head_sha": self.fixture.head, "per_page": 100})])
         # Green runs of the receipts' workflow do not stand in for it.
         with patch.dict(os.environ, {"INPUT_WORKFLOW": "ci.yml", "INPUT_HISTORY_WORKFLOW": "trunk.yml"}):
@@ -630,6 +632,67 @@ class AcceptanceTests(Harness):
                                               GITHUB_SHA=self.fixture.head))
         with self.assertRaises(ValueError):
             acceptance.build_receipt(self.env("schedule", {}))
+
+    def staged_env(self, ref="refs/heads/release-merge/7", **extra):
+        # The merge pushed to a branch of its own, where CI runs on it before it lands.
+        payload = {"before": self.fixture.base, "repository": {"default_branch": "main"}}
+        return self.env("push", payload, GITHUB_REF=ref, GITHUB_RUN_ID="40", **extra)
+
+    def staged_run(self, **fields):
+        return self.run_record(**{"id": 40, "event": "push", "head_branch": "release-merge/7", "head_sha": self.fixture.merge,
+                                  "html_url": "https://github.com/owner/repo/actions/runs/40", **fields})
+
+    def test_a_staged_push_of_the_merge_serves_its_landing(self):
+        # main is checked out at the merge: the staged run checks out the very commit the push lands.
+        receipt = acceptance.build_receipt(self.staged_env())
+        self.assertEqual((receipt["event"], receipt["run_id"], receipt["source"]["sha"]), ("push", 40, self.fixture.merge))
+        jobs = {**self.jobs, 40: [job("scope", "success"), job("lint", "success"), job("test", "success"), job("accepted", "success")]}
+        commits = {**self.commits, self.fixture.merge: commit_document(self.repo, self.fixture.merge, iso(NOW - 750))}
+        staged = self.staged_run()
+        # Its scope measured from a green run on its own branch, or ran in full:
+        # the push's selections need no comparison, as for a dispatch.
+        with patch.dict(os.environ, {"INPUT_BASE": "6" * 40, "INPUT_SELECTIONS": json.dumps({"lint": ["a"], "test": "all"})}):
+            (reused, reason), api = self.verify(runs=[staged], receipt=receipt, jobs=jobs, commits=commits,
+                                                trunk=[self.trunk_run(head_sha="6" * 40)])
+        self.assertTrue(reused, reason)
+        self.assertIn("actions/runs/40", reason)
+        self.assertEqual([call for call in api.calls if call[0] == "actions/workflows/ci.yml/runs" and "status" not in call[1]],
+                         [("actions/workflows/ci.yml/runs", {"head_sha": self.fixture.merge, "event": "push", "per_page": 100})],
+                         "no pull request lookup once the pushed commit has a staged run")
+        # The same commit outranks a pull request run of its head, whatever that concluded.
+        failed_pull = self.run_record(id=43, conclusion="failure", updated_at=iso(NOW - 60))
+        (reused, reason), _ = self.verify(runs=[failed_pull, staged], receipt=receipt, jobs=jobs, commits=commits)
+        self.assertTrue(reused, reason)
+        unvalidated = f"no push of {self.fixture.merge} to another branch"
+        cases = {
+            "the staged run failed": ([self.staged_run(conclusion="failure")], receipt, "the latest validation run did not pass"),
+            "a newer staged run failed": ([staged, self.staged_run(id=44, conclusion="failure", updated_at=iso(NOW - 60))], receipt,
+                                          "the latest validation run did not pass"),
+            "the receipt names another commit": ([staged], {**receipt, "source": {"sha": self.fixture.pull_merge}},
+                                                 f"the staged run checked {self.fixture.pull_merge}"),
+            "the receipt names another event": ([staged], {**receipt, "event": "pull_request"}, "(event)"),
+            "the push's own run on the default branch": ([self.staged_run(head_branch="main")], receipt, unvalidated),
+            "a run with no branch": ([self.staged_run(head_branch=None)], receipt, unvalidated),
+            "a fork's push": ([self.staged_run(head_repository={"full_name": "someone/repo"})], receipt, unvalidated),
+            "this run": ([self.staged_run(id=42)], receipt, unvalidated),
+        }
+        for name, (runs, candidate, why) in cases.items():
+            with self.subTest(name):
+                (reused, reason), _ = self.verify(runs=runs, receipt=candidate, jobs=jobs, commits=commits)
+                self.assertFalse(reused, reason)
+                self.assertIn(why, reason)
+                self.assertIsNone(self.verdict.remaining, "every required job runs")
+
+    def test_a_push_records_only_off_the_default_branch(self):
+        cases = {
+            "the default branch": self.push_env(),
+            "a tag": self.staged_env(ref="refs/tags/v1"),
+            # The checkout (the merge) is not the commit the run was pushed.
+            "another commit than the event's": self.staged_env(GITHUB_SHA=self.fixture.head),
+        }
+        for name, env in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                acceptance.build_receipt(env)
 
     def test_single_parent_push_runs_every_check(self):
         receipt = self.receipt()

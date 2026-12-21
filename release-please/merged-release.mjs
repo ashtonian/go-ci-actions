@@ -64,7 +64,7 @@ export const parseMergedWait = seconds => parseWait('--merged-wait', seconds);
 
 // A read GitHub may answer on the next try: its own failure, or no answer
 // within the request's deadline.
-const isTransient = err => (err instanceof HttpError && err.status >= 500) || err?.name === 'TimeoutError';
+export const isTransient = err => (err instanceof HttpError && err.status >= 500) || err?.name === 'TimeoutError';
 
 // watchPullRequest reads pull request number from GitHub (api,
 // github-api.mjs) every intervalMs, handing each answer to settled, until

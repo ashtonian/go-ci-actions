@@ -3,6 +3,34 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.18.0
+
+- **release-please:** `release-merge.mjs` stages the release PR's signed merge
+  on `release-merge/<N>` and lands it only once CI has passed on that very
+  commit: the newest run of `--ci-workflow` on it, and every status check the
+  default branch's rulesets and branch protection require. One atomic push then
+  moves main to it under the same leases and deletes the staging branch. A
+  default branch that requires status checks takes that push with no bypass
+  actor; the unstaged merge it pushed before carried no checks, so only a pusher
+  who could bypass them could land a release. It waits up to `--ci-wait`
+  (3600 s), reading every `--ci-poll` (15 s); run again, it lands the merge it
+  staged. A merge that main or the release branch moved past has its branch
+  deleted, as does each release PR's that is no longer open. The merge that
+  lands a release GitHub left unmerged is staged the same way. **Consumers** run
+  their CI workflow on `push: branches: ['release-merge/**']`, with its
+  acceptance job recording there; without that trigger every merge waits out
+  `--ci-wait` and is refused. CI on the release PR's head or base no longer
+  counts, `--ci-job` is gone, and `--skip-ci-check` pushes the merge unstaged.
+- **release-please:** the release PR check (`check-release-sums --pull-request`)
+  no longer reports CI, and takes no `--ci-workflow`, `--ci-job` or
+  `--release-workflow`.
+- **acceptance:** `record` accepts a push to a branch other than the default
+  branch, its checkout the pushed commit. `verify` reuses the jobs of such a
+  staged run when it pushed the very commit the push to the default branch
+  lands, ahead of any pull request or dispatched run, and counts each job it
+  passed as covering the push, as for a dispatch: its scope measured from the
+  newest green run on its own branch, or ran in full.
+
 ## v1.17.0
 
 - **scope, acceptance:** `history-jobs` names the history workflow's job IDs
@@ -216,3 +244,95 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   (`green_parent`).
 - **already-passed** (new): a scheduled run skips jobs that passed on its
   commit.
+
+## v1.7.0
+
+- **buildx-native** (new): a native multi-arch builder from the runner's arm64
+  BuildKit, at the endpoint and client-certificate directory the runner exports
+  (`BUILDKIT_ARM64_ENDPOINT`, `BUILDKIT_ARM64_TLS_DIR`). It fails before
+  creating a builder when either is missing or a certificate is unreadable.
+
+## v1.6.4
+
+- **artifacts:** the artifact gateway's endpoint is the repository secret
+  `CI_ARTIFACT_ENDPOINT`, which run logs mask, instead of a variable, which
+  every step's env header prints. `artifact-consumer.yml` declares it a
+  required `workflow_call` secret; a caller passes it explicitly.
+
+## v1.6.3
+
+- **build-record:** passes only the Buildx reference to the build-record
+  export.
+
+## v1.6.2
+
+- **artifacts:** waits out longer OIDC token outages and names the failing
+  request.
+
+## v1.6.1
+
+- **artifacts:** retries the OIDC token request on transient errors.
+
+## v1.6.0
+
+- **npm-registry** (new): points pnpm, npm and Corepack at the runner's npm
+  registry cache (`NPM_REGISTRY_CACHE_URL`, or the runner bundle's
+  `npmRegistryURL`) when it answers `/-/ping` and the job sets no registry of
+  its own.
+
+## v1.5.0
+
+- **setup:** serves modules from the runner's Go module proxy. With
+  `module-proxy: auto`, a runner that sets `GO_MODULE_PROXY_URL`, or
+  `moduleProxyURL` in the tool-cache bundle for job containers, is probed at
+  `/readyz`; when it answers, `GOPROXY` is `<proxy>|<the job's GOPROXY>`, so a
+  proxy error falls through to the job's own list, and modules stay out of the
+  GitHub cache.
+
+## v1.4.0
+
+- **build-record** (new): exports Docker build records to the artifact
+  gateway.
+
+## v1.3.1
+
+- **artifact-consumer.yml** (new): a reusable workflow that validates a
+  consumer's artifact setup.
+
+## v1.3.0
+
+- **upload-artifact, download-artifact, artifact-setup** (new): workflow
+  artifacts stored in SeaweedFS through an OIDC-authenticated gateway, keeping
+  the artifact retention policy, with receipt downloads bounded.
+
+## v1.2.0
+
+- **setup:** job containers find the remote Go build cache through the
+  versioned runner tool-cache bundle. Explicit `github` or `off` selection and
+  read-only authorization still apply; a malformed bundle fails clearly.
+- **CI:** Linux contracts run on the ARC runner pool; hosted macOS contracts
+  run only with `MACOS_CI=on`.
+
+## v1.1.0
+
+- **setup:** uses the runner's shared remote build cache when it provides one.
+  A runner that sets `GOCACHEPROG_REMOTE_URL` and puts a `gocacheprog` plugin on
+  PATH gets `GOCACHEPROG` exported (`build-cache-backend: auto`, the default);
+  `cache-mode: read-only` sets `GOCACHEPROG_READ_ONLY=true`, and uploads need
+  `id-token: write`. The GitHub cache then keeps only the module cache, keyed by
+  workload, manifests, OS and arch. Without both runner signals, or with
+  `build-cache-backend: github`, behaviour and keys are unchanged.
+
+## v1.0.1
+
+- **setup:** a read-write restore reports its matched key and the restored
+  metric; v1.0.0 restored the cache but reported a miss. Cached contents and
+  keys are unchanged.
+
+## v1.0.0
+
+- **setup** (new): the shared Go toolchain and cache policy for Linux and macOS
+  consumers: pinned official setup-go and cache actions, keys from the resolved
+  compiler and workload, a fresh save per run attempt, post-job pruning of the
+  working set, `read-only` and `off` modes, and cache measurements. Runner
+  2.338.0 or later.

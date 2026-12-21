@@ -1,11 +1,11 @@
 name: acceptance
 description: >-
-  Record a pull request's passing validation as a receipt naming the merge
-  commit it checked, and let the push that merges the same tree skip the jobs
-  that passed there, as GitHub reports them.
+  Record a pull request's passing validation, or a staged merge's, as a
+  receipt naming the commit it checked, and let the push that merges the same
+  tree skip the jobs that passed there, as GitHub reports them.
 inputs:
   mode:
-    description: "record, in a pull request or workflow_dispatch job that needs every validation job; verify, first in a push."
+    description: "record, in a pull request, workflow_dispatch or staged push (to a branch other than the default branch) job that needs every validation job; verify, first in a push."
     required: true
   results:
     description: "record: the needs context of the validation jobs, toJSON(needs). record refuses unless each succeeded or was skipped."
@@ -26,7 +26,7 @@ inputs:
     description: "toJSON(vars). A receipt recorded under other repository variables is not reused."
     default: "{}"
   workflow:
-    description: "Workflow file whose pull request runs hold the receipts. Empty is the running workflow; a called workflow names its own file."
+    description: "Workflow file whose validation runs hold the receipts. Empty is the running workflow; a called workflow names its own file."
     default: ""
   history-workflow:
     description: "verify: workflow file whose successful push or schedule runs on the default branch prove base green. Empty is workflow; a workflow that runs only on pull requests names the one that runs it on every push."
@@ -51,7 +51,7 @@ inputs:
     default: ""
 outputs:
   reused:
-    description: "verify: true when the pull request's run checked this merge and passed every required job on a selection covering the push's; false otherwise."
+    description: "verify: true when a staged run checked this very commit, or the pull request's run this merge, and passed every required job on a selection covering the push's; false otherwise."
     value: ${{ steps.acceptance.outputs.reused }}
   reason:
     description: "verify: why the validation was or was not reused."

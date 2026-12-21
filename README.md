@@ -609,17 +609,24 @@ unavailable` could not fetch that commit (force-pushed away, or a token without
 a pull request skip the checks the pull request already passed on the same
 tree. A pull request run tests GitHub's merge commit of the head into the base;
 when the merge button then pushes a merge commit with that tree, running the
-same workflow file over it again repeats work whose result is known.
+same workflow file over it again repeats work whose result is known. The same
+holds for a merge staged on a branch of its own and validated there before it
+lands, as `release-merge.mjs` stages a release ([Release
+Please](#release-please)): the push to the default branch lands the very commit
+the staging push's run checked.
 
 - **record** runs in the pull request, in a job that needs every validation
   job. It refuses unless the event is a pull request from this repository and
   the checkout is the event's merge commit (`GITHUB_SHA`, second parent the
-  head), or the event is a `workflow_dispatch` on a branch and the checkout is
-  that branch's head, and no job in `results` failed or was cancelled. A
+  head), the event is a `workflow_dispatch` on a branch and the checkout is
+  that branch's head, or the event is a push to a branch other than the
+  default branch and the checkout is the pushed commit, and no job in
+  `results` failed or was cancelled. A
   dispatched run is how a pull request whose own run cannot start (a bot's,
   under an owner-only actor policy) gets validated; its receipt serves the
   merge when the merge has the head's tree, as it does when the branch
-  contains the default branch. It stores a receipt, `acceptance.json`, as the
+  contains the default branch. A staged push's receipt serves the push of
+  that same commit to the default branch. It stores a receipt, `acceptance.json`, as the
   run's `acceptance` artifact in SeaweedFS (seven-day retention): the
   repository, workflow file, run ID and attempt, the event, the commit the run
   checked out, and a SHA-256 of the repository variables. Nothing else: which
@@ -634,17 +641,20 @@ same workflow file over it again repeats work whose result is known.
      default branch of the same workflow file, or of `history-workflow` when
      set (`green_base`); with `history-jobs`, a completed one whose named
      jobs passed, as scope judges it;
-  3. the latest validation run (pull_request or workflow_dispatch, from this
-     repository) of that workflow for the merge's second parent completed
-     successfully and was last updated within `max-age-hours` (168, the
-     receipts' retention);
+  3. the latest validation run of that workflow completed successfully and was
+     last updated within `max-age-hours` (168, the receipts' retention): of
+     the staged runs, a push of the pushed commit itself to another branch of
+     this repository, when there are any; otherwise of the pull_request and
+     workflow_dispatch runs, from this repository, for the merge's second
+     parent;
   4. that run's final attempt stored a receipt for the same repository,
      workflow file, event, run ID, attempt and variables digest;
   5. GitHub's copy of the commit the receipt names is this merge as the run
      checked it: for a pull request run, a commit whose parents are exactly
      `before` and the head, with the push's tree, committed no later than the
      run was created; for a dispatched run, the head itself, with the push's
-     tree, in a workflow whose `workflow_dispatch` declares no inputs;
+     tree, in a workflow whose `workflow_dispatch` declares no inputs; for a
+     staged run, the pushed commit itself;
   6. the run's jobs, as GitHub's jobs API shows their latest attempt, include
      the job, every one shown for it succeeded or was skipped and at least one
      succeeded;
@@ -652,7 +662,10 @@ same workflow file over it again repeats work whose result is known.
      `parent-selections` entry covers its `selections` entry. Without
      `parent-selections`, only when `base` is the merge's parent, so both
      were measured from the same commit. A dispatched run selected every job
-     in full and covers anything.
+     in full and covers anything. So does a staged run: its scope measured
+     from the newest green run on its own branch, or ran in full without one,
+     so by the induction the default branch's own pushes rest on, a job it
+     passed left nothing of the commit unchecked.
 
   `required` and `selections` are the push's own scope (the scope action's
   `jobs` and `selections` outputs). Reuse is per job: `remaining` lists the
@@ -816,8 +829,12 @@ actions/runs/<id>/jobs?filter=latest`, 100 a page), newest first until one
 is green; a jobs listing that fails reuses nothing. When
 reuse unexpectedly stops, read `reason` in the push run's acceptance step:
 
-- `no pull request or dispatched run validated <sha>`: the merge was not a
-  merge commit of a tested head.
+- `no push of <sha> to another branch, and no pull request or dispatched run of <head>, validated it`:
+  the merge was neither staged and validated on a branch of its own nor a
+  merge commit of a tested head. For a release, the CI workflow's acceptance
+  job did not record on the push to `release-merge/**`.
+- `the staged run checked <sha>, not the pushed commit <sha>`: a staged run's
+  receipt names another commit than the one this push lands.
 - `checked the merge of <head> into <sha>, not into this push's parent`: the
   base moved after the pull request's last run (another pull request merged
   first), so its run did not check this tree's base. Expected without a
@@ -1124,6 +1141,15 @@ Windows. Outputs: `releases-created`,
 commands, the release and release PR workflows a repository runs them from,
 the configuration they need, the local release PR check and merge, and the
 operations entries for each failure.
+
+The local merge, `release-merge.mjs`, stages the release PR's signed merge on
+`release-merge/<N>`, waits there for CI to pass on that very commit (the CI
+workflow's run and every status check the default branch requires), then moves
+the default branch to it in one leased atomic push that deletes the staging
+branch. A default branch that requires status checks takes that push with no
+bypass actor, since the commit carries them. The consumer's CI workflow runs on
+`push: branches: ['release-merge/**']`, and its acceptance job records there so
+the release's push reuses the run ([Push acceptance](#push-acceptance)).
 
 ## Workflow artifacts
 

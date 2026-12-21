@@ -5,10 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BY_HAND, PASSING_RUN, PULL_NUMBER, RELEASE_BRANCH, RELEASE_LABEL, RELEASE_NOTES, REPOSITORY, TITLE, env, pullRequest, scratch } from './release-fixture.mjs';
+import { BY_HAND, PULL_NUMBER, RELEASE_BRANCH, RELEASE_LABEL, RELEASE_NOTES, REPOSITORY, STAGED_RUN, TITLE, env, pullRequest, scratch } from './release-fixture.mjs';
 
 const MERGE = fileURLToPath(new URL('release-merge.mjs', import.meta.url));
 const RELEASE_REF = `refs/heads/${RELEASE_BRANCH}`;
+// The branch release PR number's merge waits for CI on.
+const staging = (number = PULL_NUMBER) => `release-merge/${number}`;
+const STAGING_REF = `refs/heads/${staging()}`;
+// Waits that end within a test's time.
+const SHORT_CI_WAIT = ['--ci-wait', '1', '--ci-poll', '1'];
 const MERGER = { name: 'merger', email: 'merger@example.com' };
 
 // make release-merge from a clone that makes commits as MERGER (identity
@@ -41,16 +46,20 @@ function merging(t, { signing = true, identity = true, files } = {}) {
   // the push, which the push's leases then compare (remote.origin.receivepack
   // runs it ahead of git receive-pack); or after, as the push lands, which
   // the remote's own update of each ref it is sent from the commit
-  // advertised then refuses (a pre-push hook runs it).
-  const anotherPush = (when, script) => {
+  // advertised then refuses (a pre-push hook runs it). at is the push it
+  // runs on: 'landing', once a release-merge/* branch holds a staged merge,
+  // or 'staging', while none does.
+  const anotherPush = (when, script, { at = 'landing' } = {}) => {
+    const staged = `[ -n "$(git --git-dir ${fixture.remote} for-each-ref refs/heads/release-merge/)" ]`;
+    const guarded = `if ${at === 'landing' ? '' : '! '}${staged}; then ${script}; fi`;
     if (when === 'after the check') {
       const wrapper = path.join(keys, 'receive-pack');
-      fs.writeFileSync(wrapper, `#!/bin/sh\nset -e\n${script}\nexec git receive-pack "$@"\n`, { mode: 0o755 });
+      fs.writeFileSync(wrapper, `#!/bin/sh\nset -e\n${guarded}\nexec git receive-pack "$@"\n`, { mode: 0o755 });
       config('remote.origin.receivepack', wrapper);
       return;
     }
     const hook = path.join(checkout, '.git', 'hooks', 'pre-push');
-    fs.writeFileSync(hook, `#!/bin/sh\nset -e\n${script}\n`, { mode: 0o755 });
+    fs.writeFileSync(hook, `#!/bin/sh\nset -e\n${guarded}\n`, { mode: 0o755 });
   };
   const remoteRef = ref => fixture.remoteGit('for-each-ref', '--format=%(objectname)', ref);
   const parents = commit => fixture.remoteGit('log', '-1', '--format=%P', commit).split(' ');
@@ -62,13 +71,29 @@ function merging(t, { signing = true, identity = true, files } = {}) {
 const okLine = (head, target) =>
   `go.work.sum: ${RELEASE_BRANCH} at ${head}, merged into origin/main at ${target}, holds the 1 go.mod checksum its release of 2 modules requires; merge it with --match-head-commit ${head}`;
 const runUrl = id => `https://github.com/${REPOSITORY}/actions/runs/${id}`;
-// The fixture's passing run on main at target.
-const ciLine = target => `CI passed for release PR #${PULL_NUMBER}: the ci job of release-please.yml run ${PASSING_RUN} on its base ${target} on main (${runUrl(PASSING_RUN)})`;
-// The merge's push: main from onto to merge, the release branch held at head.
-const pushCommand = (checkout, onto, head, merge) =>
-  `git -C ${checkout} push --atomic --force-with-lease=refs/heads/main:${onto} --force-with-lease=${RELEASE_REF}:${head} origin ${merge}:refs/heads/main ${head}:${RELEASE_REF}`;
+// The staging push of release PR number's merge: main held at onto, the
+// release branch at head, the merge pushed to its staging branch, which was
+// at from.
+const stageCommand = (checkout, onto, head, merge, { number = PULL_NUMBER, from = '' } = {}) =>
+  `git -C ${checkout} push --atomic --force-with-lease=refs/heads/main:${onto} --force-with-lease=${RELEASE_REF}:${head} --force-with-lease=refs/heads/${staging(number)}:${from} origin ${onto}:refs/heads/main ${head}:${RELEASE_REF} ${merge}:refs/heads/${staging(number)}`;
+const stagedLine = (merge, number = PULL_NUMBER) => `staged release PR #${number}'s merge ${merge} on ${staging(number)}, where CI runs on it`;
+// The fixture's passing push run on a staged merge.
+const ciLine = merge => `CI passed on ${merge}: ci.yml run ${STAGED_RUN} (${runUrl(STAGED_RUN)})`;
+// The merge's push: main from onto to merge, the release branch held at
+// head, and the branch merge was staged on deleted.
+const pushCommand = (checkout, onto, head, merge, number = PULL_NUMBER) =>
+  `git -C ${checkout} push --atomic --force-with-lease=refs/heads/main:${onto} --force-with-lease=${RELEASE_REF}:${head} --force-with-lease=refs/heads/${staging(number)}:${merge} origin ${merge}:refs/heads/main ${head}:${RELEASE_REF} :refs/heads/${staging(number)}`;
+// What a merge staged, passing CI and pushed prints, staging to push.
+const landingLines = (checkout, onto, head, merge, number = PULL_NUMBER) => [
+  `staging: ${stageCommand(checkout, onto, head, merge, { number })}`,
+  stagedLine(merge, number),
+  ciLine(merge),
+  `merging: ${pushCommand(checkout, onto, head, merge, number)}`,
+];
+// The merge a staging push printed in line pushes.
+const stagedIn = line => /origin [0-9a-f]{40}:refs\/heads\/main \S+ ([0-9a-f]{40}):refs\/heads\/release-merge\/\d+$/.exec(line)?.[1];
 
-test('a release PR the check passes is merged as a signed merge of its head onto the main the check read, its branch left in place', async t => {
+test('a release PR the check passes is merged as a signed merge of its head onto the main the check read, staged for CI first, its branch left in place', async t => {
   const { git, releasePullRequest, merge, writes, checkout, remoteGit, remoteRef, parents, pull } = merging(t);
   const head = releasePullRequest();
   const target = git('rev-parse', 'main');
@@ -84,10 +109,10 @@ test('a release PR the check passes is merged as a signed merge of its head onto
   assert.match(remoteGit('cat-file', 'commit', merged), /^gpgsig -----BEGIN SSH SIGNATURE-----$/m);
   // GitHub deletes it, where the repository deletes merged branches.
   assert.equal(remoteRef(RELEASE_REF), head);
+  assert.equal(remoteRef(STAGING_REF), '');
   assert.equal(run.stdout, [
     okLine(head, target),
-    ciLine(target),
-    `merging: ${pushCommand(checkout, target, head, merged)}`,
+    ...landingLines(checkout, target, head, merged),
     `merged release PR #${PULL_NUMBER} as ${merged} onto ${target}`,
     '',
   ].join('\n'));
@@ -101,7 +126,7 @@ test('a release PR the check passes is merged as a signed merge of its head onto
 // requires the labels the config --config-file names gives.
 test('the merge reads the config and manifest the flags name', async t => {
   const files = { configFile: 'release/config.json', manifestFile: 'release/manifest.json' };
-  const { git, push, releasePullRequest, merge, remoteRef, parents, api } = merging(t, { files });
+  const { git, push, releasePullRequest, merge, remoteRef, parents, api, checkout } = merging(t, { files });
   push({ [files.configFile]: `{"label": "${RELEASE_LABEL},release", "separate-pull-requests": false, "packages": {"core": {}, "provider": {}}}\n` }, 'chore: label');
   const head = releasePullRequest();
   const target = git('rev-parse', 'main');
@@ -116,7 +141,7 @@ test('the merge reads the config and manifest the flags name', async t => {
   assert.equal(run.status, 0, run.stdout + run.stderr);
   const merged = remoteRef('refs/heads/main');
   assert.deepEqual(parents(merged), [target, head]);
-  assert.ok(run.stdout.startsWith(`${okLine(head, target)}\n${ciLine(target)}\n`), run.stdout);
+  assert.ok(run.stdout.startsWith(`${okLine(head, target)}\n${landingLines(checkout, target, head, merged).join('\n')}\n`), run.stdout);
   assert.ok(run.stdout.endsWith(`merged release PR #${PULL_NUMBER} as ${merged} onto ${target}\n`), run.stdout);
 });
 
@@ -196,15 +221,15 @@ test('a release PR GitHub closes unmerged once its merge has landed is replaced 
   const stuck = `GitHub has shown release PR #${PULL_NUMBER} closed unmerged for 1 s since its merge ${merge} landed on main`;
   assert.equal(run.stdout, [
     okLine(head, target),
-    ciLine(target),
-    `merging: ${pushCommand(fixture.checkout, target, head, merge)}`,
+    ...landingLines(fixture.checkout, target, head, merge),
     `${stuck}; GitHub reopens no pull request whose head is in main, so a new release PR takes its place`,
     `moving its branch: git -C ${fixture.checkout} push --atomic --force-with-lease=refs/heads/main:${merge} --force-with-lease=${RELEASE_REF}: origin ${merge}:refs/heads/main ${replacement}:${RELEASE_REF}`,
     `opened release PR #${next} from ${RELEASE_BRANCH} at ${replacement}, with #${PULL_NUMBER}'s title, description and labels`,
-    `merging: ${pushCommand(fixture.checkout, merge, replacement, landed)}`,
+    ...landingLines(fixture.checkout, merge, replacement, landed, next),
     `merged release PR #${next} as ${landed} onto ${merge}, in place of release PR #${PULL_NUMBER}`,
     '',
   ].join('\n'));
+  assert.equal(fixture.remoteRef(`refs/heads/${staging(next)}`), '');
   assert.deepEqual(await fixture.writes(), [
     `POST /repos/${REPOSITORY}/pulls`,
     `POST /repos/${REPOSITORY}/issues/${next}/labels`,
@@ -230,17 +255,16 @@ test('a push that lands on the merge leaves it merged, or unmerged and named', a
       const [merge] = fixture.parents(after);
       assert.deepEqual(fixture.parents(merge), [target, head]);
       const lines = run.stdout.split('\n');
-      assert.deepEqual(lines.slice(0, 4), [
+      assert.deepEqual(lines.slice(0, 6), [
         okLine(head, target),
-        ciLine(target),
-        `merging: ${pushCommand(fixture.checkout, target, head, merge)}`,
+        ...landingLines(fixture.checkout, target, head, merge),
         `main moved on to ${after} after the merge ${merge} landed`,
       ]);
       const shown = await fixture.pull(PULL_NUMBER);
       if (handles === 'main first') {
         assert.equal(run.status, 0, run.stdout + run.stderr);
         assert.deepEqual([shown.merged, shown.merge_commit_sha], [true, merge]);
-        assert.deepEqual(lines.slice(4), [`merged release PR #${PULL_NUMBER} as ${merge} onto ${target}`, '']);
+        assert.deepEqual(lines.slice(6), [`merged release PR #${PULL_NUMBER} as ${merge} onto ${target}`, '']);
         return;
       }
       assert.equal(run.status, 2, run.stdout + run.stderr);
@@ -307,15 +331,14 @@ test('a release PR rebuilt as the merge lands is merged at the rebuild, or left 
       const run = await fixture.merge(['--settle-wait', '1', '--merged-wait', '5']);
       const main = fixture.remoteRef('refs/heads/main');
       const lines = run.stdout.split('\n');
-      assert.deepEqual(lines.slice(0, 2), [okLine(head, target), ciLine(target)]);
-      assert.match(lines[2], new RegExp(`^merging: ${pushCommand(fixture.checkout, target, head, '[0-9a-f]{40}')}$`));
-      const merge = /origin ([0-9a-f]{40}):refs\/heads\/main/.exec(lines[2])[1];
+      const merge = stagedIn(lines[1]);
+      assert.deepEqual(lines.slice(0, 5), [okLine(head, target), ...landingLines(fixture.checkout, target, head, merge)]);
       const shown = await fixture.pull(PULL_NUMBER);
       if (landed === 'first') {
         assert.equal(run.status, 0, run.stdout + run.stderr);
         assert.equal(main, merge);
         assert.deepEqual([shown.merged, shown.merge_commit_sha], [true, merge]);
-        assert.deepEqual(lines.slice(3), [`merged release PR #${PULL_NUMBER} as ${merge} onto ${target}`, '']);
+        assert.deepEqual(lines.slice(5), [`merged release PR #${PULL_NUMBER} as ${merge} onto ${target}`, '']);
         return;
       }
       const stuck = `GitHub has shown release PR #${PULL_NUMBER} at ${rebuilt}, not ${head}, for 1 s since its merge ${merge} landed on main: ${RELEASE_BRANCH} moved as the merge landed`;
@@ -325,9 +348,9 @@ test('a release PR rebuilt as the merge lands is merged at the rebuild, or left 
         assert.equal(fixture.treeOf(main), fixture.treeOf(merge));
         assert.equal(fixture.remoteGit('log', '-1', '--format=%B', main), `${TITLE} (#${PULL_NUMBER})`);
         assert.deepEqual([shown.merged, shown.merge_commit_sha], [true, main]);
-        assert.deepEqual(lines.slice(3), [
+        assert.deepEqual(lines.slice(5), [
           `${stuck}; merging that head, which holds the merge's tree, onto ${merge}`,
-          `merging: ${pushCommand(fixture.checkout, merge, rebuilt, main)}`,
+          ...landingLines(fixture.checkout, merge, rebuilt, main),
           `merged release PR #${PULL_NUMBER} as ${main} onto ${merge}`,
           '',
         ]);
@@ -403,13 +426,15 @@ test('another push to main, or a rebuild before the merge\'s push reads the remo
         ? `${RELEASE_BRANCH} is at ${moved.to}, not ${head}, the head the check passed`
         : `main is at ${moved.to}, not ${target}, the main the check read`;
       const lines = run.stdout.split('\n');
-      assert.deepEqual(lines.slice(0, 2), [okLine(head, target), ciLine(target)]);
-      assert.match(lines[2], new RegExp(`^merging: ${pushCommand(fixture.checkout, target, head, '[0-9a-f]{40}')}$`));
-      assert.deepEqual(lines.slice(3), [
+      const merge = stagedIn(lines[1]);
+      assert.deepEqual(lines.slice(0, 5), [okLine(head, target), ...landingLines(fixture.checkout, target, head, merge)]);
+      assert.deepEqual(lines.slice(5), [
         `error: GitHub refused the merge's push: ${why}. Wait for release-pr to rebuild the release PR on main's head, then run it again`,
         `release PR #${PULL_NUMBER} not merged`,
         '',
       ]);
+      // The atomic push kept the staged merge with the rest.
+      assert.equal(fixture.remoteRef(STAGING_REF), merge);
       const shown = await fixture.pull(PULL_NUMBER);
       assert.deepEqual([shown.state, shown.merged], ['open', false]);
       assert.deepEqual(await fixture.writes(), []);
@@ -417,25 +442,84 @@ test('another push to main, or a rebuild before the merge\'s push reads the remo
   }
 });
 
-// A push the remote refuses with neither ref moved (credentials, a hook)
-// merges nothing and says so.
+// A push the remote refuses with no ref moved (credentials, a hook, a
+// branch rule such as GitHub's required status checks) merges nothing and
+// says so, whether it refuses the staging push or the merge's own.
 test('a push the remote refuses for another reason merges nothing', async t => {
-  const fixture = merging(t);
-  const head = fixture.releasePullRequest();
-  const target = fixture.git('rev-parse', 'main');
-  fs.writeFileSync(path.join(fixture.remote, 'hooks', 'pre-receive'), '#!/bin/sh\necho "pushes refused" >&2\nexit 1\n', { mode: 0o755 });
+  const cases = [
+    { name: 'every push refused', hook: 'echo "pushes refused" >&2\nexit 1', refused: "error: GitHub refused staging the merge: git push exited 1, and every ref is where the check read it. Read git's message above, then run it again" },
+    {
+      name: 'a push to main refused',
+      hook: 'while read old new ref; do if [ "$ref" = refs/heads/main ]; then echo "pushes refused" >&2; exit 1; fi; done',
+      refused: "error: GitHub refused the merge's push: git push exited 1, and every ref is where the check read it. Read git's message above, then run it again",
+    },
+  ];
+  for (const { name, hook, refused } of cases) {
+    await t.test(name, async t => {
+      const fixture = merging(t);
+      const head = fixture.releasePullRequest();
+      const target = fixture.git('rev-parse', 'main');
+      fs.writeFileSync(path.join(fixture.remote, 'hooks', 'pre-receive'), `#!/bin/sh\n${hook}\n`, { mode: 0o755 });
 
-  const run = await fixture.merge();
-  assert.equal(run.status, 1, run.stdout + run.stderr);
-  assert.equal(fixture.remoteRef('refs/heads/main'), target);
-  assert.equal(fixture.remoteRef(RELEASE_REF), head);
-  assert.match(run.stderr, /pushes refused/);
-  assert.ok(run.stdout.endsWith([
-    "error: GitHub refused the merge's push: git push exited 1, and both refs are where the check read them. Read git's message above, then run it again",
-    `release PR #${PULL_NUMBER} not merged`,
-    '',
-  ].join('\n')), run.stdout);
-  assert.deepEqual(await fixture.writes(), []);
+      const run = await fixture.merge();
+      assert.equal(run.status, 1, run.stdout + run.stderr);
+      assert.equal(fixture.remoteRef('refs/heads/main'), target);
+      assert.equal(fixture.remoteRef(RELEASE_REF), head);
+      assert.match(run.stderr, /pushes refused/);
+      assert.ok(run.stdout.endsWith([refused, `release PR #${PULL_NUMBER} not merged`, ''].join('\n')), run.stdout);
+      assert.deepEqual(await fixture.writes(), []);
+    });
+  }
+});
+
+// The staging push holds main and the release branch under the leases the
+// merge's push does, so a move before it stages nothing; a move once it has
+// staged leaves the staged merge stale, and the wait for CI stops on it.
+test('a push to main or a rebuild before or after staging stages nothing or lands nothing', async t => {
+  const moveMain = ({ remote, remoteGit }) => {
+    const moved = remoteGit('commit-tree', 'main^{tree}', '-p', 'main', '-m', 'feat(core): concurrent');
+    return { moved, script: `git --git-dir ${remote} update-ref refs/heads/main ${moved}` };
+  };
+  const rebuild = ({ remote, remoteGit }) => {
+    const moved = remoteGit('commit-tree', `${RELEASE_BRANCH}^{tree}`, '-p', 'main', '-m', TITLE);
+    return { moved, script: `git --git-dir ${remote} update-ref ${RELEASE_REF} ${moved}` };
+  };
+  const cases = [
+    { name: 'main moved before staging', when: 'after the check', move: moveMain, why: (moved, target) => `GitHub refused staging the merge: main is at ${moved}, not ${target}, the main the check read` },
+    { name: 'release PR rebuilt before staging', when: 'after the check', move: rebuild, why: (moved, target, head) => `GitHub refused staging the merge: ${RELEASE_BRANCH} is at ${moved}, not ${head}, the head the check passed` },
+    { name: 'main moved as the merge staged', when: 'during the push', move: moveMain, stale: (moved, target) => `main is at ${moved}, not ${target}` },
+    { name: 'release PR rebuilt as the merge staged', when: 'during the push', move: rebuild, stale: (moved, target, head) => `${RELEASE_BRANCH} is at ${moved}, not ${head}` },
+  ];
+  for (const { name, when, move, why, stale } of cases) {
+    await t.test(name, async t => {
+      const fixture = merging(t);
+      const head = fixture.releasePullRequest();
+      const target = fixture.git('rev-parse', 'main');
+      const { moved, script } = move(fixture);
+      fixture.anotherPush(when, script, { at: 'staging' });
+
+      const run = await fixture.merge();
+      assert.equal(run.status, 1, run.stdout + run.stderr);
+      const lines = run.stdout.split('\n');
+      const rebuildMessage = "Wait for release-pr to rebuild the release PR on main's head, then run it again";
+      if (why !== undefined) {
+        assert.equal(fixture.remoteRef(STAGING_REF), '');
+        assert.deepEqual(lines.slice(2), [`error: ${why(moved, target, head)}. ${rebuildMessage}`, `release PR #${PULL_NUMBER} not merged`, '']);
+        return;
+      }
+      const merge = stagedIn(lines[1]);
+      // Nothing lands from the stale merge, so its branch goes.
+      assert.equal(fixture.remoteRef(STAGING_REF), '');
+      assert.deepEqual(lines.slice(2), [
+        stagedLine(merge),
+        `deleting: git -C ${fixture.checkout} push --atomic --force-with-lease=${STAGING_REF}:${merge} origin :${STAGING_REF}`,
+        `error: ${merge}, staged on ${staging()}, is not the merge to release any more: ${stale(moved, target, head)}. ${rebuildMessage}`,
+        `release PR #${PULL_NUMBER} not merged`,
+        '',
+      ]);
+      assert.notEqual(fixture.remoteRef('refs/heads/main'), merge);
+    });
+  }
 });
 
 // GitHub marks a pull request merged by a push a second or two after the
@@ -545,130 +629,209 @@ test('a rebuild of the release PR still to come refuses the merge', async t => {
   });
 });
 
-// What is tagged is the release PR's head, so a CI run on it decides; without
-// one, main's run on the commit it is built on does, by its ci job alone.
-const job = (name, conclusion, status = 'completed') => ({ name, status, conclusion });
-const ciRun = (commit, conclusion, extra = {}) => ({
-  workflow: 'ci.yml', id: 7, name: 'ci', status: 'completed', conclusion, event: 'workflow_dispatch', head_branch: RELEASE_BRANCH, head_sha: commit, run_started_at: '2026-01-02T00:00:00Z', ...extra,
+// CI on the staged merge decides: the newest run of the CI workflow on it
+// that says anything, and each status check main's rulesets and protection
+// require. A failure refuses at once; anything still to come is waited for,
+// up to --ci-wait.
+const failure = { status: 'completed', conclusion: 'failure' };
+const stagedCiRun = (id, conclusion, extra = {}) => ({
+  workflow: 'ci.yml', id, name: 'ci', status: 'completed', conclusion, event: 'push', head_branch: staging(), head_sha: 'staged', run_started_at: '2026-01-02T00:00:00Z', ...extra,
 });
-const mainRun = (commit, jobs, extra = {}) => ({
-  workflow: 'release-please.yml', id: 8, name: 'release-please', status: 'completed', conclusion: 'success', event: 'push', head_branch: 'main', head_sha: commit, run_started_at: '2026-01-02T00:00:00Z', jobs, ...extra,
-});
-const DISPATCH = `gh workflow run ci.yml -R ${REPOSITORY} --ref ${RELEASE_BRANCH}`;
+const check = (name, conclusion, extra = {}) => ({ sha: 'staged', name, status: 'completed', conclusion, ...extra });
+const checkUrl = i => `https://github.com/${REPOSITORY}/runs/${i}`;
+const LEGACY = { enabled: true, required_status_checks: { enforcement_level: 'everyone', contexts: ['legacy'], checks: [{ context: 'legacy', app_id: null }] } };
 const ciCases = [
+  { name: 'its run failed', staged: failure, failed: () => `ci.yml run ${STAGED_RUN} concluded failure (${runUrl(STAGED_RUN)})` },
+  { name: 'its run could not start', staged: { status: 'completed', conclusion: 'startup_failure' }, failed: () => `ci.yml run ${STAGED_RUN} concluded startup failure (${runUrl(STAGED_RUN)})` },
+  { name: 'its run is under way', staged: { status: 'in_progress', conclusion: null }, pending: () => `ci.yml run ${STAGED_RUN} is in progress (${runUrl(STAGED_RUN)})` },
+  { name: 'no run started on it', staged: undefined, pending: merge => `no run of ci.yml on ${merge} says anything yet` },
+  { name: 'its run was cancelled', staged: { status: 'completed', conclusion: 'cancelled' }, pending: merge => `no run of ci.yml on ${merge} says anything yet: run ${STAGED_RUN} was cancelled` },
+  { name: 'a later run passed', staged: failure, runs: [stagedCiRun(91, 'success')], passed: () => `ci.yml run 91 (${runUrl(91)})` },
+  { name: 'the CI workflow --ci-workflow names', args: ['--ci-workflow', 'checks.yml'], runs: [stagedCiRun(92, 'success', { workflow: 'checks.yml' })], passed: () => `checks.yml run 92 (${runUrl(92)})` },
+  { name: 'a required check failed', required: ['accepted'], checks: [check('accepted', 'failure')], failed: () => `'accepted' concluded failure (${checkUrl(1)})` },
+  { name: 'a required check has not reported', required: ['accepted'], pending: merge => `'accepted' has not reported on ${merge}` },
+  { name: 'a required check reported by another app', required: [{ context: 'accepted', integration_id: 1 }], checks: [check('accepted', 'success')], pending: merge => `'accepted' from app 1 has not reported on ${merge}` },
+  { name: 'a required check under way', required: ['accepted'], checks: [check('accepted', null, { status: 'queued' })], pending: () => `'accepted' is queued (${checkUrl(1)})` },
   {
-    name: 'a run on the head passed, whatever main\'s did',
-    runs: (head, target) => [ciRun(head, 'success'), mainRun(target, [job('ci / test', 'failure')], { conclusion: 'failure' })],
-    passed: head => `ci.yml run 7 on its head ${head} (${runUrl(7)})`,
+    name: 'required checks passed, one skipped',
+    required: ['accepted', 'lint'],
+    checks: [check('accepted', 'success'), check('lint', 'skipped')],
+    passed: () => `ci.yml run ${STAGED_RUN} (${runUrl(STAGED_RUN)}), with the required checks 'accepted' (${checkUrl(1)}), 'lint' (${checkUrl(2)})`,
   },
   {
-    name: "main's ci passed in a run whose publication failed",
-    runs: (head, target) => [mainRun(target, [job('ci / scope', 'success'), job('ci / test', 'skipped'), job('publish', 'failure'), job('published', 'failure')], { conclusion: 'failure' })],
-    passed: (head, target) => `the ci job of release-please.yml run 8 on its base ${target} on main (${runUrl(8)})`,
+    name: 'a status branch protection requires passed',
+    protection: LEGACY,
+    statuses: [{ sha: 'staged', context: 'legacy', state: 'success', target_url: 'https://ci.example.com/1' }],
+    passed: () => `ci.yml run ${STAGED_RUN} (${runUrl(STAGED_RUN)}), with the required checks 'legacy' (https://ci.example.com/1)`,
   },
-  {
-    name: "a cancelled run on the head leaves main's to say",
-    runs: (head, target) => [ciRun(head, 'cancelled'), mainRun(target, [job('ci', 'success')])],
-    passed: (head, target) => `the ci job of release-please.yml run 8 on its base ${target} on main (${runUrl(8)})`,
-  },
-  {
-    name: 'the CI workflow itself ran on main',
-    runs: (head, target) => [ciRun(target, 'success', { event: 'push', head_branch: 'main' })],
-    passed: (head, target) => `ci.yml run 7 on its base ${target} on main (${runUrl(7)})`,
-  },
-  {
-    name: 'a later run on the head passed',
-    runs: head => [ciRun(head, 'failure'), ciRun(head, 'success', { id: 9, run_started_at: '2026-01-03T00:00:00Z' })],
-    passed: head => `ci.yml run 9 on its head ${head} (${runUrl(9)})`,
-  },
-  {
-    name: 'other names, as the flags give them',
-    args: ['--ci-workflow', 'checks.yml', '--ci-job', 'Checks'],
-    runs: (head, target) => [mainRun(target, [job('Checks (ubuntu, 1.27)', 'success'), job('ci / test', 'failure')])],
-    passed: (head, target) => `the Checks job of release-please.yml run 8 on its base ${target} on main (${runUrl(8)})`,
-  },
-  {
-    name: 'a run on the head failed, though main\'s passed',
-    runs: (head, target) => [ciRun(head, 'failure'), mainRun(target, [job('ci / test', 'success')])],
-    refused: head => `CI failed for release PR #${PULL_NUMBER}: ci.yml run 7 on its head ${head} concluded failure (${runUrl(7)}). Fix what failed on main, or rerun the run if the code was not at fault, then run it again`,
-  },
-  {
-    name: "main's ci failed",
-    runs: (head, target) => [mainRun(target, [job('ci / lint', 'success'), job('ci / test', 'failure'), job('ci / race', 'timed_out')], { conclusion: 'failure' })],
-    refused: (head, target) => `CI failed for release PR #${PULL_NUMBER}: the ci job of release-please.yml run 8 on its base ${target} on main failed in ci / test, ci / race (${runUrl(8)}). Fix what failed on main, or rerun the run if the code was not at fault, then run it again`,
-  },
-  {
-    name: 'a run on the head is under way',
-    runs: (head, target) => [ciRun(head, null, { status: 'in_progress' }), mainRun(target, [job('ci / test', 'success')])],
-    refused: head => `CI is still running for release PR #${PULL_NUMBER}: ci.yml run 7 on its head ${head} is in progress (${runUrl(7)}). Wait for it, then run it again`,
-  },
-  {
-    name: 'no run on either',
-    runs: () => [],
-    refused: (head, target) => `no run shows CI passing for release PR #${PULL_NUMBER}, on its head ${head} or its base ${target} on main: ci.yml ran on neither, nor did the ci job of release-please.yml. Run CI on what it releases with ${DISPATCH}, then run it again. If this repository names its CI otherwise, give --ci-workflow and --ci-job`,
-  },
-  {
-    name: "main's run never reached ci, and the head's was cancelled",
-    runs: (head, target) => [ciRun(head, 'cancelled'), mainRun(target, [job('release-please', 'failure'), job('ci', 'skipped')], { conclusion: 'failure' })],
-    refused: (head, target) => `no run shows CI passing for release PR #${PULL_NUMBER}, on its head ${head} or its base ${target} on main: ci.yml run 7 on its head was cancelled (${runUrl(7)}); the ci job of release-please.yml run 8 on its base was skipped (${runUrl(8)}). Run CI on what it releases with ${DISPATCH}, then run it again. If this repository names its CI otherwise, give --ci-workflow and --ci-job`,
-  },
+  { name: 'a status branch protection requires failed', protection: LEGACY, statuses: [{ sha: 'staged', context: 'legacy', state: 'error', target_url: 'https://ci.example.com/1' }], failed: () => "'legacy' is error (https://ci.example.com/1)" },
+  { name: 'branch protection that enforces nothing', protection: { ...LEGACY, required_status_checks: { ...LEGACY.required_status_checks, enforcement_level: 'off' } }, passed: () => `ci.yml run ${STAGED_RUN} (${runUrl(STAGED_RUN)})` },
 ];
-test('the release PR merges only once CI has passed for what it releases', async t => {
-  for (const { name, args = [], runs, passed, refused } of ciCases) {
-    for (const dry of [[], ['--dry-run']]) {
-      await t.test(`${name} ${dry.join(' ')}`, async t => {
-        const fixture = merging(t);
-        const head = fixture.releasePullRequest();
-        const target = fixture.git('rev-parse', 'main');
-        fixture.github.mainPasses = false;
-        fixture.github.runs = runs(head, target);
+test('the staged merge lands only once CI has passed on it', async t => {
+  for (const tt of ciCases) {
+    const { name, args = [], runs = [], required = [], checks = [], protection, statuses = [], passed, failed, pending } = tt;
+    await t.test(name, async t => {
+      const fixture = merging(t);
+      const head = fixture.releasePullRequest();
+      const target = fixture.git('rev-parse', 'main');
+      // A case that names staged, undefined included, sets the staged run.
+      const staged = 'staged' in tt ? tt.staged : fixture.github.staged;
+      Object.assign(fixture.github, { staged, runs, required, checks, protection, statuses });
 
-        const result = await fixture.merge([...args, ...dry]);
-        const lines = result.stdout.split('\n');
-        if (passed !== undefined) {
-          assert.equal(result.status, 0, result.stdout + result.stderr);
-          assert.equal(lines[1], `CI passed for release PR #${PULL_NUMBER}: ${passed(head, target)}`);
-          return;
-        }
-        assert.equal(result.status, 1, result.stdout + result.stderr);
-        assert.deepEqual(lines, [okLine(head, target), `error: ${refused(head, target)}`, `release PR #${PULL_NUMBER} not merged`, '']);
-        assert.equal(fixture.remoteRef('refs/heads/main'), target);
-        assert.deepEqual(await fixture.writes(), []);
-      });
-    }
+      const result = await fixture.merge([...args, ...SHORT_CI_WAIT]);
+      const lines = result.stdout.split('\n');
+      const merge = stagedIn(lines[1]);
+      assert.equal(lines[2], stagedLine(merge));
+      if (passed !== undefined) {
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.equal(lines[3], `CI passed on ${merge}: ${passed(merge)}`);
+        assert.deepEqual(fixture.parents(fixture.remoteRef('refs/heads/main')), [target, head]);
+        return;
+      }
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      const wanted = failed !== undefined
+        ? [`error: CI failed on ${merge}: ${failed(merge)}. Rerun what failed if the code was not at fault, or fix it on main, then run it again`]
+        : [`waiting for CI on ${merge}: ${pending(merge)}`, `error: CI has not passed on ${merge}, staged on ${staging()}, after 1 s: ${pending(merge)}. Run it again to keep waiting; a CI workflow with no run there lacks a trigger on a push to release-merge/**`];
+      assert.deepEqual(lines.slice(3), [...wanted, `release PR #${PULL_NUMBER} not merged`, '']);
+      assert.equal(fixture.remoteRef('refs/heads/main'), target);
+      assert.equal(fixture.remoteRef(STAGING_REF), merge);
+      assert.deepEqual(await fixture.writes(), []);
+    });
   }
 });
 
-test('--skip-ci-check merges without CI, saying what it skipped', async t => {
-  const failing = merging(t);
-  failing.releasePullRequest();
-  const target = failing.git('rev-parse', 'main');
-  failing.github.mainPasses = false;
-  failing.github.runs = [mainRun(target, [job('ci / test', 'failure')], { conclusion: 'failure' })];
-  const dry = await failing.merge(['--skip-ci-check', '--dry-run']);
-  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
-  const result = await failing.merge(['--skip-ci-check']);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  const warning = `warning: merging without CI (--skip-ci-check): CI failed for release PR #${PULL_NUMBER}: the ci job of release-please.yml run 8 on its base ${target} on main failed in ci / test (${runUrl(8)})`;
-  for (const run of [dry, result]) assert.equal(run.stdout.split('\n')[1], warning);
-  assert.notEqual(failing.remoteRef('refs/heads/main'), target);
+// A run that stops short of landing leaves the merge staged; the next run
+// waits on and lands that same merge, or stages a new one when main or the
+// release PR moved since.
+test('a second run lands the merge the first staged, or stages it again once it is stale', async t => {
+  await t.test('the same merge', async t => {
+    const fixture = merging(t);
+    const head = fixture.releasePullRequest();
+    const target = fixture.git('rev-parse', 'main');
+    fixture.github.staged = undefined;
+    let run = await fixture.merge(SHORT_CI_WAIT);
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    const merge = fixture.remoteRef(STAGING_REF);
+    assert.deepEqual(fixture.parents(merge), [target, head]);
+
+    fixture.github.staged = { status: 'completed', conclusion: 'success' };
+    run = await fixture.merge();
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.stdout, [
+      okLine(head, target),
+      `release PR #${PULL_NUMBER}'s merge ${merge} is staged on ${staging()}`,
+      ciLine(merge),
+      `merging: ${pushCommand(fixture.checkout, target, head, merge)}`,
+      `merged release PR #${PULL_NUMBER} as ${merge} onto ${target}`,
+      '',
+    ].join('\n'));
+    assert.equal(fixture.remoteRef('refs/heads/main'), merge);
+    assert.equal(fixture.remoteRef(STAGING_REF), '');
+  });
+  await t.test('a stale merge', async t => {
+    const fixture = merging(t);
+    fixture.releasePullRequest();
+    fixture.github.staged = undefined;
+    let run = await fixture.merge(SHORT_CI_WAIT);
+    assert.equal(run.status, 1, run.stdout + run.stderr);
+    const stale = fixture.remoteRef(STAGING_REF);
+
+    fixture.push({ 'NOTES.md': 'notes\n' }, 'docs: notes');
+    const head = fixture.releasePullRequest();
+    const target = fixture.git('rev-parse', 'main');
+    fixture.github.staged = { status: 'completed', conclusion: 'success' };
+    run = await fixture.merge();
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const merged = fixture.remoteRef('refs/heads/main');
+    assert.deepEqual(fixture.parents(merged), [target, head]);
+    const lines = run.stdout.split('\n');
+    assert.deepEqual(lines.slice(1, 3), [`staging: ${stageCommand(fixture.checkout, target, head, merged, { from: stale })}`, stagedLine(merged)]);
+  });
 });
 
-test("CI runs that can't be read merge nothing, but a CI workflow GitHub does not know is no run", async t => {
+// Landing deletes the branch it staged on. A release PR closed or merged
+// otherwise leaves its branch behind; the next run deletes it, leaving any
+// open release PR's and any branch it did not name.
+test('the branches of release PRs no longer open are deleted', async t => {
   const fixture = merging(t);
-  fixture.releasePullRequest();
+  const head = fixture.releasePullRequest();
   const target = fixture.git('rev-parse', 'main');
-  const answer = status => (url, given) => (url.pathname.endsWith('/workflows/ci.yml/runs') ? { status, body: {} } : given);
-  fixture.github.rewrite = answer(403);
-  let run = await fixture.merge();
-  assert.equal(run.status, 2, run.stdout + run.stderr);
-  assert.match(run.stderr, new RegExp(`^release-merge failed: reading whether CI passed for release PR #${PULL_NUMBER}: GET .*/workflows/ci\\.yml/runs\\?.*: HTTP 403; nothing merged\\n$`));
-  assert.equal(fixture.remoteRef('refs/heads/main'), target);
+  for (const ref of ['refs/heads/release-merge/5', 'refs/heads/release-merge/9', 'refs/heads/release-merge/other']) fixture.git('push', '-q', 'origin', `${target}:${ref}`);
+  // #9 is open, as a release PR into another branch would be.
+  fixture.github.rewrite = (url, answer) => (url.pathname === `/repos/${REPOSITORY}/pulls/9` ? { body: { number: 9, state: 'open', merged: false } } : answer);
 
-  fixture.github.rewrite = answer(404);
-  run = await fixture.merge();
+  const dry = await fixture.merge(['--dry-run']);
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  assert.equal(fixture.remoteRef('refs/heads/release-merge/5'), target);
+
+  const run = await fixture.merge();
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(run.stdout.split('\n')[1], ciLine(target));
+  assert.deepEqual(run.stdout.split('\n').slice(0, 3), [
+    'release PR #5 is gone, so the merge release-merge/5 stages for it lands nowhere',
+    `deleting: git -C ${fixture.checkout} push --atomic --force-with-lease=refs/heads/release-merge/5:${target} origin :refs/heads/release-merge/5`,
+    okLine(head, target),
+  ]);
+  assert.equal(fixture.remoteRef('refs/heads/release-merge/5'), '');
+  assert.equal(fixture.remoteRef('refs/heads/release-merge/9'), target);
+  assert.equal(fixture.remoteRef('refs/heads/release-merge/other'), target);
+});
+
+// The emergency path: the merge goes to main as it is, which a branch that
+// requires status checks refuses unless the merger may bypass them.
+test('--skip-ci-check pushes the merge to main unstaged, saying so', async t => {
+  const fixture = merging(t);
+  const head = fixture.releasePullRequest();
+  const target = fixture.git('rev-parse', 'main');
+  fixture.github.staged = failure;
+  const plain = merge => `git -C ${fixture.checkout} push --atomic --force-with-lease=refs/heads/main:${target} --force-with-lease=${RELEASE_REF}:${head} origin ${merge}:refs/heads/main ${head}:${RELEASE_REF}`;
+
+  const dry = await fixture.merge(['--skip-ci-check', '--dry-run']);
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  const pushed = `git -C ${fixture.checkout} push --atomic --force-with-lease=refs/heads/main:${target} --force-with-lease=${RELEASE_REF}:${head} origin '<merge>:refs/heads/main' ${head}:${RELEASE_REF}`;
+  assert.equal(dry.stdout.split('\n')[1], `dry run, not merging: git -C ${fixture.checkout} commit-tree -S -p ${target} -p ${head} -m 'chore: release main (#${PULL_NUMBER})' ${fixture.treeOf(head)}, then ${pushed}`);
+
+  const run = await fixture.merge(['--skip-ci-check']);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const merged = fixture.remoteRef('refs/heads/main');
+  assert.deepEqual(fixture.parents(merged), [target, head]);
+  assert.equal(run.stdout, [
+    okLine(head, target),
+    `warning: merging without CI (--skip-ci-check): ${merged} goes to main unstaged, with no CI run on it, which a branch that requires status checks refuses unless the pusher may bypass them`,
+    `merging: ${plain(merged)}`,
+    `merged release PR #${PULL_NUMBER} as ${merged} onto ${target}`,
+    '',
+  ].join('\n'));
+  assert.equal(fixture.remoteRef(STAGING_REF), '');
+});
+
+test("CI that can't be read lands nothing; a CI workflow GitHub does not know has no run, and a failed read is read again", async t => {
+  const cases = [
+    { name: 'runs refused', path: '/workflows/ci.yml/runs', status: 403, error: merge => `reading CI's state on the staged merge ${merge}: GET .*/workflows/ci\\.yml/runs\\?.*: HTTP 403` },
+    { name: 'rules unreadable', path: '/rules/branches/main', status: 500, error: () => 'reading the status checks main requires: GET .*/rules/branches/main\\?.*: HTTP 500', stages: false },
+    { name: 'no such workflow', path: '/workflows/ci.yml/runs', status: 404, pending: merge => `no run of ci.yml on ${merge} says anything yet` },
+    { name: 'runs failing on GitHub', path: '/workflows/ci.yml/runs', status: 502, pending: () => "reading CI's state failed: GET .*: HTTP 502" },
+  ];
+  for (const { name, path: endpoint, status, error, pending, stages = true } of cases) {
+    await t.test(name, async t => {
+      const fixture = merging(t);
+      fixture.releasePullRequest();
+      const target = fixture.git('rev-parse', 'main');
+      fixture.github.rewrite = (url, given) => (url.pathname.endsWith(endpoint) ? { status, body: {} } : given);
+
+      const run = await fixture.merge(SHORT_CI_WAIT);
+      const merge = fixture.remoteRef(STAGING_REF);
+      assert.equal(fixture.remoteRef('refs/heads/main'), target);
+      assert.equal(merge !== '', stages, `${STAGING_REF} is at ${merge}`);
+      if (error !== undefined) {
+        assert.equal(run.status, 2, run.stdout + run.stderr);
+        // After git's own report of any staging push.
+        assert.match(run.stderr, new RegExp(`(?:^|\\n)release-merge failed: ${error(merge)}\\n$`));
+        return;
+      }
+      assert.equal(run.status, 1, run.stdout + run.stderr);
+      assert.match(run.stdout, new RegExp(`\\nerror: CI has not passed on ${merge}, staged on ${staging()}, after 1 s: ${pending(merge)}\\. Run it again`));
+    });
+  }
 });
 
 test('a merger who cannot make the merge commit merges nothing', async t => {
@@ -694,20 +857,43 @@ test('a merger who cannot make the merge commit merges nothing', async t => {
 });
 
 test('a dry run prints the merge and runs nothing', async t => {
-  const { git, releasePullRequest, merge, writes, checkout, remoteRef } = merging(t);
-  const head = releasePullRequest();
-  const target = git('rev-parse', 'main');
+  await t.test('nothing staged', async t => {
+    const { git, releasePullRequest, merge, writes, checkout, remoteRef, treeOf } = merging(t);
+    const head = releasePullRequest();
+    const target = git('rev-parse', 'main');
 
-  const run = await merge(['--dry-run']);
-  assert.equal(run.status, 0, run.stdout + run.stderr);
-  assert.equal(run.stdout, [
-    okLine(head, target),
-    ciLine(target),
-    `dry run, not merging: git -C ${checkout} commit-tree -S -p ${target} -p ${head} -m 'chore: release main (#${PULL_NUMBER})' '${head}^{tree}', then git -C ${checkout} push --atomic --force-with-lease=refs/heads/main:${target} --force-with-lease=${RELEASE_REF}:${head} origin '<merge>:refs/heads/main' ${head}:${RELEASE_REF}`,
-    '',
-  ].join('\n'));
-  assert.equal(remoteRef('refs/heads/main'), target);
-  assert.deepEqual(await writes(), []);
+    const run = await merge(['--dry-run']);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    const stage = stageCommand(checkout, target, head, "'<merge>").replace(`'<merge>:refs/heads/${staging()}`, `'<merge>:refs/heads/${staging()}'`);
+    const land = `git -C ${checkout} push --atomic --force-with-lease=refs/heads/main:${target} --force-with-lease=${RELEASE_REF}:${head} '--force-with-lease=${STAGING_REF}:<merge>' origin '<merge>:refs/heads/main' ${head}:${RELEASE_REF} :${STAGING_REF}`;
+    assert.equal(run.stdout, [
+      okLine(head, target),
+      `dry run, not merging: git -C ${checkout} commit-tree -S -p ${target} -p ${head} -m 'chore: release main (#${PULL_NUMBER})' ${treeOf(head)}, then ${stage}, and once CI passes on it ${land}`,
+      '',
+    ].join('\n'));
+    assert.equal(remoteRef('refs/heads/main'), target);
+    assert.equal(remoteRef(STAGING_REF), '');
+    assert.deepEqual(await writes(), []);
+  });
+  await t.test('a merge staged', async t => {
+    const fixture = merging(t);
+    const head = fixture.releasePullRequest();
+    const target = fixture.git('rev-parse', 'main');
+    fixture.github.staged = undefined;
+    assert.equal((await fixture.merge(SHORT_CI_WAIT)).status, 1);
+    const merge = fixture.remoteRef(STAGING_REF);
+
+    const run = await fixture.merge(['--dry-run']);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(run.stdout, [
+      okLine(head, target),
+      `release PR #${PULL_NUMBER}'s merge ${merge} is staged on ${staging()}: CI is pending: no run of ci.yml on ${merge} says anything yet`,
+      `dry run, not merging: once CI passes on it, ${pushCommand(fixture.checkout, target, head, merge)}`,
+      '',
+    ].join('\n'));
+    assert.equal(fixture.remoteRef('refs/heads/main'), target);
+    assert.equal(fixture.remoteRef(STAGING_REF), merge);
+  });
 });
 
 // Each refusal pushes nothing and writes nothing to GitHub, dry run or not.
@@ -807,7 +993,7 @@ test('the merge fails closed on what it cannot read', async t => {
   assert.equal(run.status, 2, run.stdout + run.stderr);
   assert.match(run.stderr, /^release-merge failed: give --repo owner\/name, or set GITHUB_REPOSITORY/);
 
-  for (const flag of ['--merged-wait', '--settle-wait']) {
+  for (const flag of ['--merged-wait', '--settle-wait', '--ci-wait', '--ci-poll']) {
     run = await fixture.run(MERGE, ['--checkout', fixture.checkout, flag, '0']);
     assert.equal(run.status, 2, run.stdout + run.stderr);
     assert.equal(run.stderr, `release-merge failed: ${flag} must be a whole number of seconds from 1, got "0"\n`);
