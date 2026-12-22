@@ -3,6 +3,28 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.19.0
+
+- **scope:** on a push of a merge whose pull request run checked the head
+  merged into an older trunk commit, because another merge landed first, the
+  new `tested` output names that run, the commit and the merge tree, rebuilt by
+  `git merge-tree` from GitHub's merge base. The commit is the newest one on the
+  default branch's first-parent line committed by the time the run was created.
+  `tested-selections` and `tested-files` give what differs between that tree
+  and the push's; `tested-parent-selections` and `tested-parent-files` give the
+  change from that commit over the push's tree. A lookup that fails writes them
+  empty with a notice.
+- **acceptance:** `verify` takes `tested`, `tested-selections` and
+  `tested-parent-selections`. A pull request receipt whose commit merged the
+  head into an older trunk commit is accepted when GitHub's copy has the
+  rebuilt parents and tree, for the run the scope picked. A job is then reused
+  only when what the push needs of it reads nothing in `tested-selections` (a
+  Go job is judged by package) and its `tested-parent-selections` entry covers
+  the push's. **Consumers** pass the scope's three outputs, or derive
+  `tested-selections` from `tested-files` and `tested-parent-selections` from
+  `tested-parent-files` as they derive their other selections. Without them
+  `verify` behaves as before.
+
 ## v1.18.0
 
 - **release-please:** `release-merge.mjs` stages the release PR's signed merge
