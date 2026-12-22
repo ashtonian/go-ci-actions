@@ -245,6 +245,22 @@ def covers(recorded, needed):
     return set(needed) <= set(recorded)
 
 
+def untouched(differs, needed):
+    """Whether what a push needs of a job reads nothing that differs between the tree its pull request run checked and the push's.
+
+    differs is the job's tested-selections entry: None when the job reads
+    nothing that differs, otherwise the packages that do, or "all". A package
+    list leaves the job's other packages as the run checked them, so the job
+    holds when the push needs none of those packages; an empty list names no
+    package, so it says nothing about which ones differ.
+    """
+    if differs is None:
+        return True
+    if differs == "all" or needed == "all" or not differs:
+        return False
+    return not set(differs) & set(needed)
+
+
 def record(env, store=None):
     receipt = build_receipt(env)
     name = receipt_name()
@@ -363,6 +379,24 @@ def scope_base():
     return raw or None
 
 
+def tested_merge():
+    """The merge a pull request run checked when the base had moved, as the scope rebuilt it, or None.
+
+    The scope's tested output: the run, the trunk commit it merged the head
+    into, and that merge's tree.
+    """
+    raw = artifact.input_value("tested").strip()
+    if not raw:
+        return None
+    tested = json.loads(raw)
+    valid = (isinstance(tested, dict) and set(tested) == {"run", "base", "tree"}
+             and isinstance(tested["run"], int) and not isinstance(tested["run"], bool)
+             and all(isinstance(tested[key], str) and SHA.fullmatch(tested[key]) for key in ("base", "tree")))
+    if not valid:
+        raise ValueError('tested must be {"run": id, "base": sha, "tree": sha}: the scope action\'s tested output')
+    return tested
+
+
 def check_receipt(receipt, run, repository, workflow):
     """Raise NoReuse when the receipt is not this run's, for this workflow and these variables."""
     expected = {"version": RECEIPT_VERSION, "repository": repository, "workflow": workflow, "event": run["event"],
@@ -372,15 +406,18 @@ def check_receipt(receipt, run, repository, workflow):
         raise NoReuse("the receipt does not match this push (" + ", ".join(differs) + ")")
 
 
-def validated_commit(api, receipt, run, pushed, before, head, tree):
-    """Check, against GitHub's copy, that the commit the receipt names is this push's merge as the run checked it.
+def validated_commit(api, receipt, run, pushed, before, head, tree, tested=None):
+    """Check, against GitHub's copy, that the commit the receipt names is the merge the run checked; True when its base moved.
 
     The receipt is only a pointer: the commit's parents and tree come from
     the API. A pull request run checks GitHub's merge of the head into the
     base, created before the run, so the commit must merge head into this
     push's parent and predate the run; a dispatched run checks the branch
     head itself; a staged push run checks the pushed commit itself. Each way
-    its tree must be the push's.
+    its tree must be the push's. The one exception is a pull request run that
+    merged the head into an older trunk commit, another merge having landed
+    first: with tested, the scope's rebuild of that merge for this very run,
+    the commit must merge the head into tested's base with tested's tree.
     """
     sha = (receipt.get("source") or {}).get("sha")
     if not isinstance(sha, str) or not SHA.fullmatch(sha):
@@ -393,14 +430,25 @@ def validated_commit(api, receipt, run, pushed, before, head, tree):
     if data.get("sha") != sha:
         raise NoReuse(f"GitHub has no commit {sha}")
     parents = [parent.get("sha") for parent in data.get("parents") or []]
+    moved = False
     if run["event"] == "pull_request":
         if parents != [before, head]:
             into = parents[0] if len(parents) == 2 and parents[1] == head else "another commit"
-            raise NoReuse(f"the pull request run checked the merge of {head} into {into}, not into this push's parent {before}")
+            rebuilt = tested is not None and tested["run"] == run["id"] and parents == [tested["base"], head]
+            if not rebuilt:
+                raise NoReuse(f"the pull request run checked the merge of {head} into {into}, not into this push's parent "
+                              f"{before}" + ("" if tested is None else f", and the scope rebuilt the merge into {tested['base']}"
+                                             f" for run {tested['run']}"))
+            moved = True
         if timestamp(data["committer"]["date"]) > timestamp(run["created_at"]):
             raise NoReuse(f"the receipt names merge commit {sha}, created after its run started")
-    if (data.get("tree") or {}).get("sha") != tree:
+    checked_tree = (data.get("tree") or {}).get("sha")
+    if moved and checked_tree != tested["tree"]:
+        raise NoReuse(f"the validated commit {sha} is not the merge of {head} into {tested['base']} the scope rebuilt "
+                      f"(tree {tested['tree']})")
+    if not moved and checked_tree != tree:
         raise NoReuse(f"the validated commit {sha} has another tree than this push")
+    return moved
 
 
 def run_jobs(api, run):
@@ -443,6 +491,11 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
     base = scope_base()
     selections = job_selections("selections")
     parent_selections = job_selections("parent-selections")
+    tested = tested_merge()
+    tested_selections = job_selections("tested-selections")
+    tested_parent_selections = job_selections("tested-parent-selections")
+    if tested is not None and (tested_selections is None or tested_parent_selections is None):
+        raise ValueError("tested needs tested-selections and tested-parent-selections: the scope action's outputs of those names")
     max_age = max_age_hours() * 3600
     history = history_workflow()
     history_job_ids = history_jobs()
@@ -519,7 +572,8 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         if receipt is None:
             return Verdict(False, f"the validation run stored no receipt: {where}", green_base)
         check_receipt(receipt, run, repository, workflow)
-        validated_commit(api, receipt, run, source["sha"], before, head, source["tree"])
+        moved = validated_commit(api, receipt, run, source["sha"], before, head, source["tree"],
+                                 tested if required is not None and selections is not None else None)
         text = Path(workflow).read_text(encoding="utf-8")
         dispatched = run["event"] == "workflow_dispatch"
         staged = run["event"] == "push"
@@ -531,6 +585,8 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
                            f"run's jobs: {where} is not reused", green_base)
         passed, ambiguous = job_results(run_jobs(api, run), workflow_outline.job_name_patterns(text))
         where += f" on green base {checked}" if checked else ""
+        if moved:
+            where += f", which checked the merge into {tested['base']}"
         if required is None:
             # Unscoped, every job the run shows must have run and passed.
             failed = sorted(job for job, ok in passed.items() if not ok) + sorted(ambiguous)
@@ -547,6 +603,13 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
             if dispatched or staged:
                 return True
             needed = selections.get(job, "all") if selections is not None else "all"
+            if moved:
+                # The run checked another tree. Its result holds here only
+                # where what the push needs of the job reads nothing that
+                # differs between the two, and only where the run checked as
+                # much, measured from the commit it merged into: over inputs
+                # that did not change, that is what the run measured.
+                return untouched(tested_selections.get(job), needed) and covers(tested_parent_selections.get(job), needed)
             if parent_selections is not None:
                 return covers(parent_selections.get(job), needed)
             # Measured from the merge's parent, the push's scope is the pull

@@ -348,7 +348,10 @@ async function runScope(t, repo, {event, payload, inputs = {}, routes = {}}) {
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, 'http://stub');
     requests.push({path: url.pathname, query: Object.fromEntries(url.searchParams)});
-    const body = routes[url.pathname];
+    // A route answers by path, or by a function of the query where one path
+    // serves several lookups.
+    const route = routes[url.pathname];
+    const body = typeof route === 'function' ? route(Object.fromEntries(url.searchParams)) : route;
     response.statusCode = body ? 200 : 500;
     response.end(body ? JSON.stringify(body) : '');
   });
@@ -419,6 +422,44 @@ test('packaged action measures a push merge from its first parent too', async t 
   const pull = await runScope(t, repo, {event: 'pull_request',
     payload: {pull_request: {head: {sha: repo.head}, base: {sha: repo.parent}, labels: []}}});
   assert.deepEqual([pull.outputs['parent-selections'], pull.outputs['parent-files']], ['', '']);
+});
+
+test('packaged action rebuilds the merge a pull request run checked before main moved', async t => {
+  // The run (41) started after base and before the commit that moved main
+  // (Dockerfile), so it checked the head merged into base. Between that tree
+  // and the push's only the Dockerfile differs, which image reads.
+  const repo = repository(t, undefined, undefined, {'Dockerfile': 'FROM scratch\nUSER 1000\n'});
+  const origin = path.join(repo.root, 'origin');
+  const ours = {repository: {full_name: 'o/r'}, head_repository: {full_name: 'o/r'}};
+  const pullRun = {id: 41, event: 'pull_request', head_sha: repo.head, created_at: '2030-01-01T00:05:00Z',
+    updated_at: '2030-01-01T00:20:00Z', ...ours};
+  const routes = created => ({
+    '/repos/o/r/actions/workflows/ci.yml/runs': query => ({workflow_runs: query.head_sha === repo.head
+      ? [{...pullRun, created_at: created}, {...pullRun, id: 40, updated_at: '2030-01-01T00:06:00Z'}]
+      : [{id: 8, conclusion: 'success', head_branch: 'main', event: 'push', head_sha: repo.base, ...ours,
+        html_url: 'https://github.com/o/r/actions/runs/8'}]}),
+    ['/repos/o/r/git/commits/' + repo.parent]: {sha: repo.parent, parents: [{sha: repo.base}],
+      committer: {date: '2030-01-01T00:10:00Z'}},
+    ['/repos/o/r/git/commits/' + repo.base]: {sha: repo.base, parents: [], committer: {date: '2030-01-01T00:00:00Z'}},
+    ['/repos/o/r/compare/' + repo.base + '...' + repo.head]: {merge_base_commit: {sha: repo.base}}});
+  const {outputs, stdout} = await runScope(t, repo, {event: 'push', payload: {}, routes: routes(pullRun.created_at)});
+  assert.deepEqual(JSON.parse(outputs.tested), {run: 41, base: repo.base, tree: git(origin, 'rev-parse', repo.head + '^{tree}')});
+  assert.deepEqual(JSON.parse(outputs['tested-selections']), {image: 'all'});
+  assert.equal(fs.readFileSync(outputs['tested-files'], 'utf8'), 'Dockerfile\n');
+  assert.deepEqual(JSON.parse(outputs['tested-parent-selections']), {docs: 'all', image: 'all'});
+  assert.equal(fs.readFileSync(outputs['tested-parent-files'], 'utf8'), 'Dockerfile\ndocs/guide.md\n');
+  assert.match(stdout, /Tested merge: run 41 checked the head merged into [0-9a-f]{40} .*reaching image/);
+  // A run created after main moved checked the merge into the push's parent:
+  // the parent's selections already describe it.
+  const current = await runScope(t, repo, {event: 'push', payload: {}, routes: routes('2030-01-01T00:15:00Z')});
+  assert.deepEqual([current.outputs.tested, current.outputs['tested-selections']], ['', '']);
+  assert.match(current.stdout, /Tested merge: run 41 merged the head into this push's parent/);
+  // Without the lookups, nothing is rebuilt and the scope still answers.
+  const unavailable = await runScope(t, repo, {event: 'push', payload: {}, routes: {
+    '/repos/o/r/actions/workflows/ci.yml/runs': routes(pullRun.created_at)['/repos/o/r/actions/workflows/ci.yml/runs']}});
+  assert.equal(unavailable.outputs.tested, '');
+  assert.match(unavailable.stdout, /::notice::No tested merge: the merge the pull request checked is unavailable/);
+  assert.deepEqual(JSON.parse(unavailable.outputs.jobs), ['docs', 'image']);
 });
 
 test('packaged action runs everything when it cannot decide', async t => {
@@ -577,9 +618,11 @@ test('packaged action judges history runs by history-jobs', async t => {
     assert.equal(outputs.base, green ? repo.base : '', name);
     assert.deepEqual(requests[0].query, {branch: 'main', status: 'completed', exclude_pull_requests: 'true', per_page: '20'}, name);
     const listed = requests.slice(1).map(request => [request.path, request.query]);
-    const expected = run && run.status === 'in_progress' ? []
+    const judged = run && run.status === 'in_progress' ? []
       : [['/repos/o/r/actions/runs/8/jobs', {filter: 'latest', per_page: '100', page: '1'}]];
-    assert.deepEqual(listed, expected, name);
+    // The pull request runs that hold the receipts are jobs-workflow's, not the history's.
+    const pullRuns = [['/repos/o/r/actions/workflows/ci.yml/runs', {head_sha: repo.head, per_page: '100'}]];
+    assert.deepEqual(listed, [...judged, ...pullRuns], name);
   }
 });
 

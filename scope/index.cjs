@@ -12,6 +12,8 @@ const {CLOSURE_FIELDS, LIST_FIELDS, affectedPackages, binaryClosure, byModule, i
 const GIT_TIMEOUT_MS = 120000;
 const GO_TIMEOUT_MS = 600000;
 const MAX_OUTPUT = 512 * 1024 * 1024;
+const TESTED_DEADLINE_MS = 60000;
+const MAX_TRUNK_STEPS = 100;
 
 function git(repo, args, options = {}) {
   return execFileSync('git', args, {cwd: repo, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, maxBuffer: MAX_OUTPUT,
@@ -146,6 +148,52 @@ function writeFiles(env, files) {
   fs.writeFileSync(filesPath, files.map(file => file + '\n').join(''));
   return filesPath;
 }
+// A pull request's run checks GitHub's merge of the head into the base as it
+// stood when the run was created. When another merge landed first, that base
+// is an older trunk commit than the push's parent: the newest one on the
+// trunk's first-parent line committed by the run's creation. Rebuild that
+// merge, so acceptance can reuse the jobs whose inputs the commits since left
+// alone. The run is the head's latest validation run, as acceptance picks it;
+// acceptance reuses nothing unless the run's receipt names a merge of this
+// head into this base with this tree.
+async function testedMerge({repo, env, token, get, parents, workflow}) {
+  const [before, head] = parents;
+  const deadline = Date.now() + TESTED_DEADLINE_MS;
+  const ask = async (route, query) => {
+    if (Date.now() > deadline) throw new Error('the lookup deadline passed');
+    return get(route, query);
+  };
+  const ours = run => (run.repository || {}).full_name === env.GITHUB_REPOSITORY
+    && (run.head_repository || {}).full_name === env.GITHUB_REPOSITORY;
+  const listed = await ask('actions/workflows/' + encodeURIComponent(workflow) + '/runs', {head_sha: head, per_page: '100'});
+  const runs = listed.workflow_runs.filter(run => run.head_sha === head
+    && ['pull_request', 'workflow_dispatch'].includes(run.event) && ours(run));
+  if (!runs.length) return {reason: 'no pull request run of ' + head};
+  const later = (a, b) => b.updated_at > a.updated_at || (b.updated_at === a.updated_at && b.id > a.id);
+  const run = runs.reduce((latest, candidate) => (later(latest, candidate) ? candidate : latest));
+  if (run.event !== 'pull_request') return {reason: 'the latest validation run of ' + head + ' is a ' + run.event};
+  const created = Date.parse(run.created_at);
+  let sha = before, base = '';
+  for (let step = 0; step < MAX_TRUNK_STEPS && SHA.test(sha); step++) {
+    const commit = await ask('git/commits/' + sha);
+    if (Date.parse(commit.committer.date) <= created) {
+      base = sha;
+      break;
+    }
+    sha = ((commit.parents || [])[0] || {}).sha || '';
+  }
+  if (!base) return {reason: 'no trunk commit within ' + MAX_TRUNK_STEPS + ' of ' + before + ' predates run ' + run.id};
+  if (base === before) return {reason: 'run ' + run.id + ' merged the head into this push\'s parent'};
+  const compared = await ask('compare/' + base + '...' + head, {per_page: '1'});
+  const mergeBase = (compared.merge_base_commit || {}).sha || '';
+  if (!SHA.test(mergeBase)) throw new Error('GitHub gave no merge base of ' + base + ' and ' + head);
+  for (const commit of [base, head, mergeBase]) ensureCommit(repo, commit, env, token);
+  // A merge with conflicts exits 1 and throws: GitHub could not have made it either.
+  const tree = git(repo, ['merge-tree', '--write-tree', '--no-messages', '--merge-base=' + mergeBase, base, head])
+    .split('\n')[0].trim();
+  if (!SHA.test(tree)) throw new Error('git merge-tree wrote no tree');
+  return {run: run.id, base, tree};
+}
 function summary(lines) {
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
 }
@@ -246,6 +294,41 @@ async function main() {
     }
     if (parentReason) console.log('::notice::No selections from the merge\'s parent: ' + parentReason);
   }
+  // When the pull request's run checked the head merged into an older trunk
+  // commit (testedMerge), measure what differs between the tree it checked
+  // and this one, and the change from that commit over this tree, as the run
+  // measured it.
+  let tested = '', testedSelections = '', testedParentSelections = '', testedFilesPath = '', testedParentFilesPath = '';
+  if (env.GITHUB_EVENT_NAME === 'push' && head.parents.length === 2) {
+    let testedReason = '';
+    try {
+      const merge = await testedMerge({repo, env, token, get, parents: head.parents, workflow: jobsWorkflow});
+      if (!merge.tree) {
+        console.log('Tested merge: ' + merge.reason);
+      } else {
+        const testedFiles = changedFiles(repo, merge.tree);
+        const testedParentFiles = changedFiles(repo, merge.base);
+        const differs = measure({config, graph, full: false, files: testedFiles, ignore, owners});
+        const sinceBase = measure({config, graph, full: false, files: testedParentFiles, ignore, owners});
+        if (differs.failed || sinceBase.failed) {
+          testedReason = 'the Go package graph did not load';
+        } else {
+          tested = JSON.stringify(merge);
+          testedSelections = JSON.stringify(differs.selections);
+          testedParentSelections = JSON.stringify(sinceBase.selections);
+          testedFilesPath = writeFiles(env, testedFiles);
+          testedParentFilesPath = writeFiles(env, testedParentFiles);
+          const touched = Object.keys(differs.selections);
+          console.log('Tested merge: run ' + merge.run + ' checked the head merged into ' + merge.base + ' (tree ' + merge.tree +
+            '); ' + testedFiles.length + ' path(s) differ from this tree, reaching ' + (touched.join(', ') || 'no job'));
+        }
+      }
+    } catch (error) {
+      testedReason = 'the merge the pull request checked is unavailable (' +
+        (error.stderr || error.message || '').toString().trim().split('\n').pop() + ')';
+    }
+    if (testedReason) console.log('::notice::No tested merge: ' + testedReason);
+  }
   const reason = decision.reason + (selection.shared ? '; the shared input ' + selection.shared + ' changed' : '');
   output('full', String(decision.full || Boolean(selection.shared)));
   output('jobs', JSON.stringify(selection.jobs));
@@ -253,6 +336,11 @@ async function main() {
   output('selections', JSON.stringify(measured.selections));
   output('parent-selections', parentSelections);
   output('parent-files', parentFilesPath);
+  output('tested', tested);
+  output('tested-selections', testedSelections);
+  output('tested-parent-selections', testedParentSelections);
+  output('tested-files', testedFilesPath);
+  output('tested-parent-files', testedParentFilesPath);
   output('base', decision.full ? '' : decision.base);
   output('files', filesPath);
   output('reason', reason);
