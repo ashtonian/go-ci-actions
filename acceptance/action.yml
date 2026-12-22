@@ -19,6 +19,15 @@ inputs:
   parent-selections:
     description: "verify: the scope action's parent-selections output, what each job checks measured from the merge's first parent, as the pull request's run measured it. A job is reused only when that covers its selections entry. Without it, a job is reused only when base is the merge's parent."
     default: ""
+  tested:
+    description: "verify: the scope action's tested output, its rebuild of the merge a pull request run checked when another merge had landed first. With it, a receipt naming that merge reuses a job whose inputs did not change since, measured by tested-selections and tested-parent-selections."
+    default: ""
+  tested-selections:
+    description: "verify: the scope action's tested-selections output. A job it names reads something that differs between the tree the run checked and the push's, so it runs."
+    default: ""
+  tested-parent-selections:
+    description: "verify: the scope action's tested-parent-selections output, what the run checked of each job measured from the commit it merged into. A job is reused only when that covers its selections entry."
+    default: ""
   base:
     description: "verify: the scope action's base output, the commit required and selections were measured from. With selections, reuse needs a green trunk run of history-workflow (default workflow) on it; without selections it is ignored and the merge's parent must have one."
     default: ""
@@ -51,7 +60,7 @@ inputs:
     default: ""
 outputs:
   reused:
-    description: "verify: true when a staged run checked this very commit, or the pull request's run this merge, and passed every required job on a selection covering the push's; false otherwise."
+    description: "verify: true when a staged run checked this very commit, or the pull request's run this merge (or, with tested, the merge into an older trunk commit, every required job reading nothing that differs), and passed every required job on a selection covering the push's; false otherwise."
     value: ${{ steps.acceptance.outputs.reused }}
   reason:
     description: "verify: why the validation was or was not reused."
@@ -75,6 +84,9 @@ runs:
         INPUT_BASE: ${{ inputs.base }}
         INPUT_SELECTIONS: ${{ inputs.selections }}
         INPUT_PARENT_SELECTIONS: ${{ inputs.parent-selections }}
+        INPUT_TESTED: ${{ inputs.tested }}
+        INPUT_TESTED_SELECTIONS: ${{ inputs.tested-selections }}
+        INPUT_TESTED_PARENT_SELECTIONS: ${{ inputs.tested-parent-selections }}
         INPUT_VARIABLES: ${{ inputs.variables }}
         INPUT_WORKFLOW: ${{ inputs.workflow }}
         INPUT_HISTORY_WORKFLOW: ${{ inputs.history-workflow }}

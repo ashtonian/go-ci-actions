@@ -528,6 +528,9 @@ jobs:
           base: ${{ steps.scope.outputs.base }}
           selections: ${{ steps.scope.outputs.selections }}
           parent-selections: ${{ steps.scope.outputs.parent-selections }}
+          tested: ${{ steps.scope.outputs.tested }}
+          tested-selections: ${{ steps.scope.outputs.tested-selections }}
+          tested-parent-selections: ${{ steps.scope.outputs.tested-parent-selections }}
           variables: ${{ toJSON(vars) }}
   test:
     needs: scope
@@ -571,7 +574,13 @@ paths, or `"all"` for a job that checks everything or has no Go patterns;
 pass it to acceptance verify), `parent-selections` and `parent-files` (on a
 push of a merge commit, the same measured from the merge's first parent, as
 the pull request's run measured them; empty otherwise or when that
-measurement fails), `base`, `files` (a file listing the changed paths, one
+measurement fails), `tested`, `tested-selections`, `tested-parent-selections`,
+`tested-files` and `tested-parent-files` (on a push of a merge whose pull
+request run checked the head merged into an older trunk commit, because
+another merge landed first: that run, commit and merge tree as JSON
+`{"run", "base", "tree"}`, the selections and changed paths from that tree to
+this one, and the same from that commit over this tree; see [Push
+acceptance](#push-acceptance)), `base`, `files` (a file listing the changed paths, one
 per line; empty for a full run), `reason`,
 `go-packages` (JSON object of module directory, relative to `go-directory`, to
 the package directories to check relative to the module, `"./..."` for all;
@@ -652,7 +661,10 @@ the staging push's run checked.
   5. GitHub's copy of the commit the receipt names is this merge as the run
      checked it: for a pull request run, a commit whose parents are exactly
      `before` and the head, with the push's tree, committed no later than the
-     run was created; for a dispatched run, the head itself, with the push's
+     run was created, or, when another merge landed first, the merge the
+     scope rebuilt for this run (`tested`: parents its `base` and the head,
+     its `tree`, committed no later than the run was created); for a
+     dispatched run, the head itself, with the push's
      tree, in a workflow whose `workflow_dispatch` declares no inputs; for a
      staged run, the pushed commit itself;
   6. the run's jobs, as GitHub's jobs API shows their latest attempt, include
@@ -661,7 +673,13 @@ the staging push's run checked.
   7. the pull request checked at least what the push needs: its
      `parent-selections` entry covers its `selections` entry. Without
      `parent-selections`, only when `base` is the merge's parent, so both
-     were measured from the same commit. A dispatched run selected every job
+     were measured from the same commit. When the run checked the merge into
+     an older commit, what the push needs of the job must also read nothing
+     that differs between the tree the run checked and the push's: the job is
+     absent from `tested-selections`, or its entry there names packages, none
+     of them in its `selections` entry. Its `tested-parent-selections` entry,
+     measured from the commit the run merged into, takes the place of
+     `parent-selections`. A dispatched run selected every job
      in full and covers anything. So does a staged run: its scope measured
      from the newest green run on its own branch, or ran in full without one,
      so by the induction the default branch's own pushes rest on, a job it
@@ -716,14 +734,45 @@ selection. With `base` the parent, both sets are the same diff and every
 passed job is reused; with an older `base`, a job is reused only when the
 extra commits touched nothing the pull request did not check.
 
+**When another merge landed first.** With several merges in flight, the pull
+request's run often checked the head merged into an older trunk commit than
+the one the push lands on: the tree differs, so condition 5 alone reruns
+every job. The scope rebuilds what the run checked: the head's latest
+`pull_request` run of `jobs-workflow`, the newest commit on the default
+branch's first-parent line committed no later than that run was created (a
+merge button's commit carries the time it landed), and that commit merged
+with the head by `git merge-tree` from the merge base GitHub reports. It
+measures the change from that tree to the push's (`tested-selections`) and
+from that commit over the push's tree (`tested-parent-selections`). verify
+reuses a job only when the receipt names a merge GitHub shows with the same
+parents and tree, what the push needs of the job reads nothing that differs
+between the two trees, and what the run checked of it covers what the push
+needs. The run's result transfers because those inputs are identical in both
+trees: over them, the change since the commit the run merged into is the
+change it measured. A Go job is judged by package: a merge that landed first
+in `state` leaves a push that needs `media` and `app` reusable, while one in
+`media` reruns it. An entry of `"all"`, or an empty list (a job selected
+through its binaries), reruns the job.
+A rebuilt tree that differs from GitHub's (a merge with several bases, which
+GitHub merges recursively) reuses nothing; so does a run whose merge GitHub
+made before the trunk moved again and the run was created later. The rebuild
+costs the run lookup, one `git/commits` read per trunk commit back to the
+run's (at most 100, within 60 seconds), one compare and three single-commit
+fetches, on pushes of merges only.
+
 **Compute `required`, `selections` and `parent-selections` with the scope
 action and pass its `base`.** On a push of a merge, the scope action measures
 the change twice over the same checkout: from `base` (`selections`, `files`)
 and from the merge's first parent, as the pull request's run did
-(`parent-selections`, `parent-files`), loading the Go package graph once. A
+(`parent-selections`, `parent-files`), and, when another merge landed first,
+from the tree the run checked and the commit it merged into (`tested-*`),
+loading the Go package graph once. Pass `tested`, `tested-selections` and
+`tested-parent-selections` to verify as well. A
 job that narrows its work some other way (a step that runs only some checks,
-a render of only the affected apps) derives `selections` from `files` and
-`parent-selections` from `parent-files` with the same code. Without
+a render of only the affected apps) derives `selections` from `files`,
+`parent-selections` from `parent-files`, `tested-selections` from
+`tested-files` and `tested-parent-selections` from `tested-parent-files` with
+the same code. Without
 `selections`, verify ignores `base` and requires the merge's parent to have a
 green run. With `base` empty, as when the scope selected every job, each
 selection is `"all"` and needs an `"all"` from the parent. A failure with no
@@ -794,8 +843,9 @@ only its jobs decide.
 Inputs: `mode` (`record` or `verify`, required), `results` (record:
 `toJSON(needs)`), `path` (`.`, the checkout's directory, as for scope),
 `required` (verify: a JSON array or one job ID per line), `base` (verify: the
-scope's `base` output), `selections` and `parent-selections` (verify: the
-scope's outputs of those names), `variables` (`toJSON(vars)`, default `{}`;
+scope's `base` output), `selections`, `parent-selections`, `tested`,
+`tested-selections` and `tested-parent-selections` (verify: the scope's
+outputs of those names; `tested` needs the other two), `variables` (`toJSON(vars)`, default `{}`;
 pass the same in both modes), `workflow` (the workflow file holding the
 receipts, default the running workflow; a workflow called with
 `workflow_call` sees its caller's file, so it names its own, for example
@@ -837,8 +887,18 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
   receipt names another commit than the one this push lands.
 - `checked the merge of <head> into <sha>, not into this push's parent`: the
   base moved after the pull request's last run (another pull request merged
-  first), so its run did not check this tree's base. Expected without a
-  strict up-to-date rule; update the branch to re-validate.
+  first), so its run did not check this tree's base, and verify had no
+  `tested` for it: the caller does not pass the scope's `tested` outputs, or
+  the scope's log says why it rebuilt nothing (`No tested merge`). With
+  `, and the scope rebuilt the merge into <sha> for run <id>` the scope
+  picked another run or base than the receipt names, as when GitHub made the
+  run's merge before the trunk moved again and created the run later.
+- `is not the merge of <head> into <sha> the scope rebuilt`: GitHub's merge
+  has another tree than `git merge-tree` made, as for a merge with several
+  merge bases.
+- `which checked the merge into <sha>; the push runs <jobs>`: another merge
+  landed first and touched what those jobs read (`tested-selections`), or
+  the run checked less of them than the push needs.
 - `created after its run started`: the receipt names a merge GitHub made
   after the run began, not the one the run checked out.
 - `has another tree than this push`: on a dispatched receipt, the branch was
@@ -1022,7 +1082,12 @@ reuses a job only when GitHub's copy of that commit is this merge as the run
 checked it, GitHub's jobs API shows the job passed (display names, matrices
 and called workflows mapped; colliding names refused) and the parent's
 selection covers the push's, against a real Git merge fixture and a stub
-API; forged receipt fields change nothing. A scenario runs the real scope
+API; forged receipt fields change nothing. When the trunk moved, it reuses
+only jobs whose needed packages `tested-selections` leaves out and whose
+`tested-parent-selections` cover the push's, and only for a receipt naming
+the merge the scope rebuilt for that run; a scenario runs the real scope
+action over a Go module whose trunk moved during the run. `test/scope.test.cjs` rebuilds such a merge over a real
+repository whose main moved after the run started. A scenario runs the real scope
 action for the pull request and the push and checks that the push's
 `parent-selections` equal the pull request's `selections`. The smoke job runs
 it.

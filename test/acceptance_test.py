@@ -13,6 +13,7 @@ import time
 import unittest
 from unittest.mock import patch
 import urllib.error
+import urllib.parse
 import zipfile
 
 LIB = Path(__file__).parents[1] / "lib"
@@ -393,6 +394,11 @@ class AcceptanceTests(Harness):
         cases += [(name, value) for name in ("INPUT_SELECTIONS", "INPUT_PARENT_SELECTIONS")
                   for value in ('["go"]', '{"go": "some"}', '{"go": [1]}', '{"bad id": "all"}', "{not json")]
         cases += [("INPUT_BASE", value) for value in ("abc", "G" * 40, "a" * 39)]
+        sha = "a" * 40
+        cases += [("INPUT_TESTED", value) for value in (
+            "{not json", '["run"]', json.dumps({"run": "41", "base": sha, "tree": sha}),
+            json.dumps({"run": True, "base": sha, "tree": sha}), json.dumps({"run": 41, "base": "abc", "tree": sha}),
+            json.dumps({"run": 41, "base": sha}), json.dumps({"run": 41, "base": sha, "tree": sha, "extra": 1}))]
         cases += [("INPUT_MAX_AGE_HOURS", value) for value in ("0", "-1", "169", "x")]
         for name, value in cases:
             with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}), self.assertRaises(ValueError):
@@ -737,6 +743,100 @@ class AcceptanceTests(Harness):
             acceptance.fetch_receipt(run, "acceptance", Store())
 
 
+class MovedBaseTests(Harness):
+    """Another merge (c.txt) landed on main while the pull request's run checked the head merged into base.
+
+    The push lands the head merged into that later commit, so its tree is not
+    the one the run checked; the scope rebuilt the run's merge (tested).
+    """
+
+    def setUp(self):
+        super().setUp()
+        repo = self.repo
+        git(repo, "checkout", "-q", "-b", "trunk", self.fixture.base)
+        (repo / "c.txt").write_text("landed first\n")
+        git(repo, "add", "c.txt")
+        git(repo, "commit", "-q", "-m", "another merge")
+        self.before = git(repo, "rev-parse", "HEAD")
+        git(repo, "merge", "-q", "--no-ff", "-m", "merge", "feature")
+        self.landed = git(repo, "rev-parse", "HEAD")
+        git(repo, "checkout", "-q", "main")
+        self.tested = {"run": 41, "base": self.fixture.base, "tree": self.fixture.tree}
+        self.receipt_of_run = self.receipt()
+        patcher = patch.dict(os.environ, {"INPUT_TESTED": json.dumps(self.tested), "INPUT_TESTED_SELECTIONS": "{}",
+                                          "INPUT_TESTED_PARENT_SELECTIONS": json.dumps({"lint": "all", "test": "all"})})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def verify_landed(self, **case):
+        env = self.push_env(before=self.before, GITHUB_SHA=self.landed)
+        return self.checked_out(self.landed, lambda: self.verify(env=env, receipt=self.receipt_of_run, **case))
+
+    def test_the_jobs_the_commits_since_left_alone_are_reused(self):
+        (reused, reason), _ = self.verify_landed()
+        self.assertTrue(reused, reason)
+        self.assertIn("which checked the merge into " + self.fixture.base, reason)
+        self.assertEqual(self.verdict.remaining, [])
+
+    def test_a_job_whose_inputs_differ_runs(self):
+        cases = {
+            "the commits since reach it": ({"test": "all"}, {"lint": "all", "test": "all"}, ["test"]),
+            "they reach a package the push needs": ({"test": ["example.com/m/a"]}, {"lint": "all", "test": "all"}, ["test"]),
+            "they reach packages without saying which": ({"test": []}, {"lint": "all", "test": "all"}, ["test"]),
+            "the run checked less than the push needs": ({}, {"lint": "all", "test": ["example.com/m/a"]}, ["test"]),
+            "the run's scope did not select it": ({}, {"lint": "all"}, ["test"]),
+        }
+        for name, (differs, since_base, remaining) in cases.items():
+            with self.subTest(name), patch.dict(os.environ, {"INPUT_TESTED_SELECTIONS": json.dumps(differs),
+                                                             "INPUT_TESTED_PARENT_SELECTIONS": json.dumps(since_base)}):
+                (reused, reason), _ = self.verify_landed()
+                self.assertFalse(reused, reason)
+                self.assertEqual(self.verdict.remaining, remaining, reason)
+
+    def test_packages_the_commits_since_reached_need_not_have_been_rechecked(self):
+        # The push needs a and b; the commits since touched only c.
+        needed = {"lint": "all", "test": ["example.com/m/a", "example.com/m/b"]}
+        cases = {
+            "the run checked a and b": ({"lint": "all", "test": ["example.com/m/a", "example.com/m/b", "example.com/m/c"]}, []),
+            "the run checked only a": ({"lint": "all", "test": ["example.com/m/a", "example.com/m/c"]}, ["test"]),
+        }
+        for name, (since_base, remaining) in cases.items():
+            with self.subTest(name), patch.dict(os.environ, {"INPUT_SELECTIONS": json.dumps(needed),
+                                                             "INPUT_TESTED_SELECTIONS": json.dumps({"test": ["example.com/m/c"]}),
+                                                             "INPUT_TESTED_PARENT_SELECTIONS": json.dumps(since_base)}):
+                (reused, reason), _ = self.verify_landed()
+                self.assertEqual(self.verdict.remaining, remaining, reason)
+                self.assertEqual(reused, not remaining)
+        self.assertTrue(acceptance.untouched(None, "all"))
+        self.assertFalse(acceptance.untouched(["example.com/m/c"], "all"), "a push needing every package needs c")
+
+    def test_the_receipt_must_name_the_merge_the_scope_rebuilt(self):
+        doc = self.commits[self.fixture.pull_merge]
+        cases = {
+            "no rebuild": ({"INPUT_TESTED": "", "INPUT_TESTED_SELECTIONS": "", "INPUT_TESTED_PARENT_SELECTIONS": ""}, None,
+                           "not into this push's parent"),
+            "a rebuild for another run": ({"INPUT_TESTED": json.dumps({**self.tested, "run": 40})}, None, "for run 40"),
+            "a rebuild into another base": ({"INPUT_TESTED": json.dumps({**self.tested, "base": "6" * 40})}, None,
+                                            "rebuilt the merge into 6666"),
+            "another tree than the rebuild": ({}, {**doc, "tree": {"sha": "8" * 40}}, "is not the merge"),
+            "created after the run started": ({}, {**doc, "committer": {**doc["committer"], "date": iso(NOW - 680)}},
+                                              "after its run started"),
+            "an unscoped caller": ({"INPUT_REQUIRED": "", "INPUT_SELECTIONS": ""}, None, "not into this push's parent"),
+        }
+        for name, (inputs, document, mentioned) in cases.items():
+            commits = self.commits if document is None else {**self.commits, self.fixture.pull_merge: document}
+            with self.subTest(name), patch.dict(os.environ, inputs):
+                (reused, reason), _ = self.verify_landed(commits=commits)
+                self.assertFalse(reused, reason)
+                self.assertIn(mentioned, reason)
+                self.assertIsNone(self.verdict.remaining, "every required job runs")
+
+    def test_tested_needs_its_selections(self):
+        for name in ("INPUT_TESTED_SELECTIONS", "INPUT_TESTED_PARENT_SELECTIONS"):
+            with self.subTest(name), patch.dict(os.environ, {name: ""}), self.assertRaises(ValueError):
+                self.verify_landed()
+
+
 class NamedJobTests(Harness):
     """Jobs with display names and matrices: GitHub shows those names, not the job IDs."""
 
@@ -955,7 +1055,11 @@ class ScopeAcceptanceScenario(unittest.TestCase):
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                body = json.dumps({"workflow_runs": [{
+                url = urllib.parse.urlsplit(self.path)
+                route = getattr(scenario, "routes", {}).get(url.path)
+                if callable(route):
+                    route = route(dict(urllib.parse.parse_qsl(url.query)))
+                body = json.dumps(route if route is not None else {"workflow_runs": [{
                     "id": 30, "conclusion": "success", "head_branch": "main", "event": "push", "head_sha": scenario.green,
                     "head_repository": {"full_name": REPOSITORY}, "html_url": "https://github.com/owner/repo/actions/runs/30"}]})
                 self.send_response(200)
@@ -1067,3 +1171,86 @@ class ScopeAcceptanceScenario(unittest.TestCase):
         verdict, _ = self.verdict()
         self.assertTrue(verdict.reused, verdict.reason)
         self.assertEqual(verdict.remaining, [])
+
+    def moved(self, z_change):
+        """The pull request (Y, on media) ran on G; then Z landed on main, green, and Y merged onto it as M.
+
+        The run checked G merged with Y, M0, GitHub's test merge; the push
+        lands M, whose tree differs by Z.
+        """
+        git(self.repo, "init", "-q", "-b", "main")
+        self.write({"go.mod": "module example.com/m\n\ngo 1.22\n", "state/state.go": "package state\n",
+                    "media/media.go": "package media\n", "app/app.go": 'package app\n\nimport _ "example.com/m/media"\n',
+                    ".github/workflows/ci.yml": "on: push\njobs:\n  scope:\n  go:\n"})
+        git(self.repo, "commit", "-q", "-m", "G")
+        g = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "-b", "feature")
+        self.write({"media/media.go": "package media\n\nconst Y = 1\n"})
+        git(self.repo, "commit", "-q", "-m", "Y")
+        y = git(self.repo, "rev-parse", "HEAD")
+        tested_tree = git(self.repo, "merge-tree", "--write-tree", g, y)
+        m0 = git(self.repo, "commit-tree", tested_tree, "-p", g, "-p", y, "-m", "test merge")
+        git(self.repo, "checkout", "-q", "main")
+        self.write(z_change)
+        git(self.repo, "commit", "-q", "-m", "Z")
+        z = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "merge", "-q", "--no-ff", "-m", "merge", "feature")
+        merge = git(self.repo, "rev-parse", "HEAD")
+        self.green = z
+        dates = {g: iso(NOW - 1000), z: iso(NOW - 100)}
+        run = {"id": 41, "run_attempt": 1, "head_sha": y, "event": "pull_request", "status": "completed",
+               "conclusion": "success", "created_at": iso(NOW - 690), "updated_at": iso(NOW - 600),
+               "repository": {"full_name": REPOSITORY}, "head_repository": {"full_name": REPOSITORY}}
+        green_run = {"id": 30, "conclusion": "success", "head_branch": "main", "event": "push", "head_sha": z,
+                     "head_repository": {"full_name": REPOSITORY}, "html_url": "https://github.com/owner/repo/actions/runs/30"}
+        self.routes = {
+            "/repos/owner/repo/actions/workflows/ci.yml/runs":
+                lambda query: {"workflow_runs": [run] if query.get("head_sha") == y else [green_run]},
+            **{f"/repos/owner/repo/git/commits/{sha}": commit_document(self.repo, sha, date) for sha, date in dates.items()},
+            f"/repos/owner/repo/compare/{g}...{y}": {"merge_base_commit": {"sha": g}}}
+        push = self.scope("push", {})
+        self.assertEqual(json.loads(push["tested"]), {"run": 41, "base": g, "tree": tested_tree})
+        git(self.repo, "checkout", "-q", m0)
+        pull_event = self.root / "pull.json"
+        pull_event.write_text(json.dumps({"pull_request": {"head": {"repo": {"full_name": REPOSITORY}, "sha": y},
+                                                           "base": {"repo": {"full_name": REPOSITORY}}}}))
+        common = {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_WORKFLOW_REF": f"{REPOSITORY}/{WORKFLOW}@refs/heads/main",
+                  "GITHUB_RUN_ATTEMPT": "1", "RUNNER_TEMP": str(self.root)}
+        cwd = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, cwd)
+        with patch.dict(os.environ, {"INPUT_RESULTS": json.dumps({"go": {"result": "success"}}), "INPUT_WORKFLOW": "",
+                                     "INPUT_NAME": "", "INPUT_VARIABLES": "{}"}):
+            receipt = acceptance.build_receipt({**common, "GITHUB_SHA": m0, "GITHUB_EVENT_NAME": "pull_request",
+                                                "GITHUB_EVENT_PATH": str(pull_event), "GITHUB_RUN_ID": "41",
+                                                "GITHUB_REF": "refs/pull/7/merge"})
+        git(self.repo, "checkout", "-q", "main")
+        push_event = self.root / "push.json"
+        push_event.write_text(json.dumps({"before": z, "repository": {"default_branch": "main"}}))
+        api = FakeAPI([run], [green_run | {"repository": {"full_name": REPOSITORY}}],
+                      {m0: commit_document(self.repo, m0, iso(NOW - 692))}, {41: [job("scope", "success"), job("go", "success")]})
+        inputs = {"INPUT_REQUIRED": push["jobs"], "INPUT_BASE": push["base"], "INPUT_SELECTIONS": push["selections"],
+                  "INPUT_PARENT_SELECTIONS": push["parent-selections"], "INPUT_TESTED": push["tested"],
+                  "INPUT_TESTED_SELECTIONS": push["tested-selections"],
+                  "INPUT_TESTED_PARENT_SELECTIONS": push["tested-parent-selections"], "INPUT_MAX_AGE_HOURS": "",
+                  "INPUT_WORKFLOW": "", "INPUT_NAME": "", "INPUT_VARIABLES": "{}"}
+        with patch.dict(os.environ, inputs):
+            verdict = acceptance.verify({**common, "GITHUB_SHA": merge, "GITHUB_EVENT_NAME": "push",
+                                         "GITHUB_EVENT_PATH": str(push_event), "GITHUB_RUN_ID": "42", "GITHUB_REF": "refs/heads/main"},
+                                        api=api, receipts=lambda run, name: receipt, now=lambda: NOW)
+        return verdict, push
+
+    def test_a_commit_that_landed_first_elsewhere_leaves_the_run_reusable(self):
+        # Z touched state, which neither app nor media reads.
+        verdict, push = self.moved({"state/state.go": "package state\n\nconst Z = 1\n"})
+        self.assertEqual(json.loads(push["selections"]), {"go": ["example.com/m/app", "example.com/m/media"]})
+        self.assertEqual(json.loads(push["tested-selections"]), {"go": ["example.com/m/state"]})
+        self.assertTrue(verdict.reused, verdict.reason)
+        self.assertEqual(verdict.remaining, [])
+
+    def test_a_commit_that_landed_first_in_what_the_push_needs_runs_it(self):
+        # Z touched media, which the push needs and the run checked without Z.
+        verdict, push = self.moved({"media/extra.go": "package media\n\nconst Z = 1\n"})
+        self.assertIn("example.com/m/media", json.loads(push["tested-selections"])["go"])
+        self.assertFalse(verdict.reused, verdict.reason)
+        self.assertEqual(verdict.remaining, ["go"])
