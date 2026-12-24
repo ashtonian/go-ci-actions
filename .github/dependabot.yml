@@ -16,6 +16,7 @@ updates:
       - /buildx-cache
       - /buildx-native
       - /download-artifact
+      - /next-go
       - /npm-registry
       - /private-references
       - /release-please

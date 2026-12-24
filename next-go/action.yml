@@ -1,0 +1,21 @@
+name: next-go
+description: >-
+  Name the newest beta or release candidate of Go's next release, so a
+  scheduled workflow can run a repository's Go jobs on it. Empty from the day
+  that release is out until the next one's first pre-release.
+inputs:
+  releases-url:
+    description: "URL of a release list in go.dev's JSON format; defaults to go.dev's list of every release."
+    default: ""
+outputs:
+  version:
+    description: "The candidate as go.dev names it (go1.28rc1), which the Go setup action installs as given; empty when there is none."
+    value: ${{ steps.newest.outputs.version }}
+runs:
+  using: composite
+  steps:
+    - id: newest
+      shell: bash
+      env:
+        INPUT_RELEASES_URL: ${{ inputs.releases-url }}
+      run: python3 "$GITHUB_ACTION_PATH/../lib/next_go.py"
