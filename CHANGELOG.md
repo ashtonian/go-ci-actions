@@ -3,6 +3,18 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.20.0
+
+- **next-go:** a new action names the newest beta or release candidate of Go's
+  next release as `version`, written as go.dev names it (`go1.28rc1`), so a
+  scheduled workflow can run a repository's Go jobs on it before `stable` moves
+  there. `version` is empty from the day that release is out until the next
+  one's first pre-release. A release list that cannot be read in three requests,
+  is no release list or names no stable release fails the step, so an empty
+  `version` never stands for an outage. It needs no checkout, token or
+  permission. **Consumers** call it from a workflow of their own and pass
+  `version` to the CI workflow's Go version input.
+
 ## v1.19.0
 
 - **scope:** on a push of a merge whose pull request run checked the head
