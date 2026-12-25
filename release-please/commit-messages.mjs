@@ -1,8 +1,11 @@
 // What release-please leaves out of the release notes when it reads a commit
-// message: the rules the pull-request check (check-commits.mjs) fails on and
-// the release job warns about. docs/release-please.md describes each rule.
+// message, and the Release-As footer it refuses: the rules the pull-request
+// check (check-commits.mjs) fails on and the release job warns about.
+// docs/release-please.md describes each rule.
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { parseConventionalCommits } from 'release-please/build/src/commit.js';
+import { Version } from 'release-please/build/src/version.js';
 import { commitOverride, revertsWithin } from './first-parent.mjs';
 
 // parseConventionalCommits logs a parse error at debug level and keeps no
@@ -50,6 +53,22 @@ function parse(text) {
   }
 }
 
+const QUIET = { error() {}, warn() {}, info() {}, debug() {}, trace() {} };
+
+// refusedReleaseAs returns the Release-As values release-please reads of an
+// entry and refuses. It versions a release from the first such footer of a
+// commit, and fails the run unless the whole value is a SemVer version
+// (Version.parseReleaseAs). It parses a nested commit's text as it is, so the
+// block makes it read the entry alone.
+function refusedReleaseAs(text) {
+  const refused = [];
+  for (const commit of parseConventionalCommits([{ sha: '', message: `BEGIN_NESTED_COMMIT${text}END_NESTED_COMMIT`, files: [] }], QUIET)) {
+    const note = commit.notes.find(candidate => candidate.title === 'RELEASE AS');
+    if (note !== undefined && !Version.isValidReleaseAs(note.text)) refused.push(note.text);
+  }
+  return refused;
+}
+
 // entries returns the texts release-please parses one by one in message, each
 // marked whether it was a nested commit.
 export function entries(message) {
@@ -64,8 +83,9 @@ export function entries(message) {
   return [...rest.split(SPLIT).filter(Boolean).map(text => ({ text, nested: false })), ...nested];
 }
 
-// messageProblems returns what release-please loses of message, each phrased
-// to follow "<the message>: ". None means it reads every entry whole.
+// messageProblems returns what release-please loses or refuses of message,
+// each phrased to follow "<the message>: ". None means it reads every entry
+// whole.
 export function messageProblems(message) {
   const all = entries(message);
   const problems = [];
@@ -82,6 +102,9 @@ export function messageProblems(message) {
     const footers = breakingFooters(tree);
     if (footers > 1) {
       problems.push(`${it} has ${footers} BREAKING CHANGE footers, and release-please keeps only the last; state every break in one footer`);
+    }
+    for (const value of refusedReleaseAs(text)) {
+      problems.push(`${it} has the footer "Release-As: ${value}", and release-please fails the run that versions a release from one that is not a SemVer version alone; write it as Release-As: 1.2.3 or Release-As: 1.2.3-rc.1`);
     }
     for (const [, header, bang] of text.trimStart().matchAll(HEADER_AFTER_BLANK_LINE)) {
       if (nested) {
@@ -125,9 +148,9 @@ export function pullRequestCommits(repoDir, base, head) {
   return [...messageOf].filter(([sha]) => !undone.has(sha)).map(([sha, message]) => ({ sha, message }));
 }
 
-// checkPullRequest returns what release-please would lose of a pull request
-// with commits and description body: one {source, problems, replaced} per
-// commit or override with problems. release-please reads a pull request's
+// checkPullRequest returns what release-please would lose or refuse of a pull
+// request with commits and description body: one {source, problems, replaced}
+// per commit or override with problems. release-please reads a pull request's
 // commit override in place of each of its commits, so with one, the commits'
 // problems are replaced: they never reach the release notes.
 export function checkPullRequest(commits, body) {

@@ -1,7 +1,7 @@
 // The pull-request check: reads each commit a pull request brings to main,
 // and its commit override, as release-please will, and fails naming each one
 // whose type, BREAKING CHANGE notes or issue references the release notes
-// would lose.
+// would lose, or whose Release-As footer release-please refuses.
 //
 //   node check-commits.mjs --base origin/main [--head HEAD] [--body-file description.md]
 import fs from 'node:fs';

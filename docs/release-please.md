@@ -27,7 +27,7 @@ What it adds to release-please:
 - **`go.work.sum` in the release PR.** The `go-work-sum` plugin writes the
   `go.mod` checksums a release requires, and two checks hold the release PR's
   merge and each release commit to them ([go.work.sum](#goworksum)).
-- **A release PR body that reads back.** release-please 17.12.0 reads a merged
+- **A release PR body that reads back.** release-please 17.13.1 reads a merged
   release PR's body as HTML and loses releases; the action reads it as the
   Markdown release-please writes ([Release PR body](#release-pr-body)).
 - **Checks around a release**: the pull request's commit messages ([Commit
@@ -62,7 +62,8 @@ Each command runs in a job of the consumer's own workflows
   release-please's build. Outputs `prs-created`, `pr` and `prs`.
 - `check-commits`: on every pull request event. It fails naming each commit, or
   the commit override, whose type, `BREAKING CHANGE` notes or issue references
-  the release notes would lose.
+  the release notes would lose, or whose `Release-As` footer release-please
+  refuses.
 - `check-config`: on pull requests. It checks the release-please configuration
   and the files a release moves, then simulates a release of every package.
 - `check-release-sums`: in the release workflow's `release-sums` job. It checks
@@ -340,7 +341,7 @@ it into the texts release-please parses one by one (each
 blank line followed by a header of a standard type, `feat`, `fix`, `docs`,
 `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` or `revert`, without
 `!`), and `messageProblems` parses each with release-please's parser and names
-what release-please would lose:
+what release-please would lose or refuse:
 
 - an entry it cannot parse, with the parser's error. A subject that is not a
   conventional header (`type: description`, with an optional `(scope)` and `!`)
@@ -363,7 +364,12 @@ what release-please would lose:
 - a header after a blank line within one entry: a `type(scope)!: ` header, at
   which release-please does not split, or any header inside a nested commit. The
   entry before it absorbs it, and either loses its own breaking note to the
-  header's footer or drops the header's entry altogether.
+  header's footer or drops the header's entry altogether;
+- a `Release-As` footer whose value is not a SemVer version alone, with a
+  leading `v` or without: `1.2.3.4`, `1.2.3 (final)`, `next`. This one fails.
+  release-please versions a release from the first `Release-As` footer of the
+  newest commit that has one, and since 17.13.0 the run that reads such a value
+  ends with `invalid Release-As version`.
 
 Two places use it:
 
@@ -419,7 +425,11 @@ repository.
 4. **One `BREAKING CHANGE` per commit**, or per entry of a message that holds
    several: release-please keeps only the last `BREAKING CHANGE` (or
    `BREAKING-CHANGE`) footer or paragraph. State every break in one.
-5. **A commit override follows the same rules, and one more.** release-please
+5. **A `Release-As` footer is a SemVer version alone**: `Release-As: 1.2.3` or
+   `Release-As: 1.2.3-rc.1`, with a leading `v` or without. release-please fails
+   the run that versions a release from any other value, such as `1.2.3.4` or
+   `1.2.3 (final)`.
+6. **A commit override follows the same rules, and one more.** release-please
    reads a pull request's `BEGIN_COMMIT_OVERRIDE … END_COMMIT_OVERRIDE` block in
    place of each of its commits, and starts a new entry only at a blank line
    followed by a header without `!` (`feat(…): `, `fix(…): `, or another
@@ -431,9 +441,10 @@ repository.
 `check-commits` reads, with release-please's own parser, each commit the pull
 request brings and the override, and fails naming each commit (short sha and
 subject) or override entry whose type, notes or references release-please would
-lose. Merges are not read, nor a commit and its revert on the same branch, which
-count for nothing. With an override, a commit's problems only warn. Run it
-before pushing ([Local commands](#local-commands)).
+lose, or whose `Release-As` footer it refuses. Merges are not read, nor a commit
+and its revert on the same branch, which count for nothing. With an override, a
+commit's problems only warn. Run it before pushing ([Local
+commands](#local-commands)).
 
 On main, the `release-pr` run warns naming each merge whose entry lacks what
 release-please could not read of one of its branch commits. Before the release
@@ -447,7 +458,7 @@ GitHub release's notes to match the section.
 
 ### Release PR body
 
-release-please 17.12.0 reads a merged release PR's body back with an HTML
+release-please 17.13.1 reads a merged release PR's body back with an HTML
 parser. A word in angle brackets in one release's notes (`include=<key>`, or
 `Key<T>` in a code span) reads as an element that swallows the releases after
 it, and the entities it decodes come back raw when it renders the body again
@@ -496,7 +507,7 @@ commits without it.
 A member tagged without its component, as a root module tagged `v<version>` is
 (`include-component-in-tag: false`), joins the group by the `component` its
 config sets. release-please gives such a package an empty component
-(`getComponent()` in 17.12.0 and 17.13.0), and its plugin's `preconfigure`
+(`getComponent()` in 17.13.1), and its plugin's `preconfigure`
 skips a package without one, so the group would release without it: with a
 fix in the root and a feature below it, the root would release at the next
 patch while the rest of the group took the minor, and a feature below it alone
@@ -1012,7 +1023,7 @@ The release workflow must:
 
 | Input | Type | Default | Description |
 |---|---|---|---|
-| `command` | `release`, `release-pr`, `check-commits`, `check-config`, `check-release-sums`, `select-publication` or `check-published` | required | release, in a push's run: creates the releases a merged release PR describes. release-pr: opens or updates the release PR, then checks it is release-please's build. check-commits, in a pull request: fails naming each commit whose type, breaking-change notes or issue references the release notes would lose. check-config: checks the configuration and the files a release moves. check-release-sums, in a push's run: checks each release commit's go.work.sum. select-publication and check-published: the npm release a push's run publishes, and its last word on it. |
+| `command` | `release`, `release-pr`, `check-commits`, `check-config`, `check-release-sums`, `select-publication` or `check-published` | required | release, in a push's run: creates the releases a merged release PR describes. release-pr: opens or updates the release PR, then checks it is release-please's build. check-commits, in a pull request: fails naming each commit whose type, breaking-change notes or issue references the release notes would lose, or whose Release-As footer release-please refuses. check-config: checks the configuration and the files a release moves. check-release-sums, in a push's run: checks each release commit's go.work.sum. select-publication and check-published: the npm release a push's run publishes, and its last word on it. |
 | `path` | directory under the workspace | `.` | The checkout's directory under the workspace, as actions/checkout's path. release, release-pr, check-commits and check-config refuse one that keeps its credentials (check it out with persist-credentials: false). release-pr and check-commits need its whole history (fetch-depth: 0); check-release-sums and select-publication fetch it into a shallow one. |
 | `config-file` | path in the checkout | `release-please-config.json` | release-please's configuration, relative to the checkout. |
 | `manifest-file` | path in the checkout | `.release-please-manifest.json` | release-please's manifest of released versions, relative to the checkout. |
@@ -1172,6 +1183,11 @@ of the following, naming each finding in an error annotation titled
   of lines over every module the release tags, which needs the one release PR.
   release-please defaults it to `true` when the config lists one package, so a
   single-package config sets it explicitly.
+- **`ignore-pull-request-overrides` unset.** With it, release-please reads each
+  commit of a pull request whose description holds a commit override, while
+  `check-commits` lets the override stand for them ([Commit
+  messages](#commit-messages)), so the release notes would lack what
+  release-please cannot read of those commits.
 - **Each package's tag is its Go module tag**: `<path>/v<version>`, and
   `v<version>` for the root path `.`. Set `include-component-in-tag: true`,
   `tag-separator: "/"`, `include-v-in-tag: true`, and each package's `component`
@@ -1199,7 +1215,7 @@ of the following, naming each finding in an error annotation titled
   or `xml` entry, or a `.json`, `.yaml`, `.toml` or `.xml` file listed by name)
   must hold a version the release moves. A missing extra file, a path outside
   the repository (release-please refuses it), and a `glob` that matches no
-  tracked file are findings too. release-please 17.12.0 matches a package's
+  tracked file are findings too. release-please 17.13.1 matches a package's
   glob against repository paths, so a glob written from the package
   (`internal/**/pin.go` in `core`) matches nothing; write it from the root
   (`/core/internal/**/pin.go`).
@@ -1455,7 +1471,7 @@ and:
 
 ## External dependencies
 
-- **release-please 17.12.0**, pinned in `package.json` and `package-lock.json`,
+- **release-please 17.13.1**, pinned in `package.json` and `package-lock.json`,
   with every package below it and its integrity hash. `plugin.mjs` imports
   `ManifestPlugin` from `release-please/build/src/plugin.js`,
   `parseConventionalCommits` from `release-please/build/src/commit.js`,
@@ -1483,7 +1499,11 @@ and:
   through `parseConventionalCommits` and requires the result to equal its parse
   of the whole message, and `messageProblems` to name the entries it cannot
   parse with the errors it logs, so an upgrade that splits, indents or parses
-  messages differently fails `npm test`.
+  messages differently fails `npm test`. `messageProblems` reads an entry's
+  `Release-As` footers through `parseConventionalCommits` and holds each to
+  `Version.isValidReleaseAs` (`release-please/build/src/version.js`); the test
+  requires release-please's `DefaultVersioningStrategy` to fail on the values
+  it names and on no other.
 - **release-please's file handling.** `go-work-sum.mjs` imports
   `FileNotFoundError` from `release-please/build/src/errors/index.js` and
   `mergeUpdates` from `release-please/build/src/updaters/composite.js`, and
@@ -1974,7 +1994,7 @@ check on the current branch, with a pull request's description.
   imports release-please.
 - `commit-messages.mjs`: `entries(message)`, the texts release-please parses one
   by one, each `{text, nested}`; `messageProblems(message)`, what release-please
-  loses of a message, each a phrase to follow `<the message>: `;
+  loses or refuses of a message, each a phrase to follow `<the message>: `;
   `pullRequestCommits(repoDir, base, head)`, which refuses a shallow clone and
   returns the non-merge commits `head` brings onto `base`, oldest first, as
   `{sha, message}`, without those a revert among them undid or those reverts;
@@ -2387,6 +2407,12 @@ the run with
   again and starts the release PR workflow.
 - **`release-please failed: Error: GITHUB_TOKEN is not set`**: the step had no
   token for `run.mjs`; check `token` and the job's `permissions`.
+- **`invalid Release-As version: "<value>". Expected a SemVer version …`**: a
+  commit on main, or a branch commit of a merge there, carries a `Release-As`
+  footer that is not a version alone, which `check-commits` fails on a pull
+  request. Give the pull request that brought it a commit override stating its
+  whole change, with the footer as `Release-As: 1.2.3` or without it, then
+  rerun `release-pr` or push to main.
 - **`… has no entry with its header; its branch commits stay listed`**:
   release-please listed the merge, but none of its entries carries the header
   the plugin parsed from the merge's message, so the plugin kept the branch
@@ -2886,6 +2912,7 @@ work tree, or `git` failed reading it.
   JSON release-please accepts; check `config-file` and `manifest-file` against
   the checkout.
 - **`names no first-parent plugin`**, **`does not set always-update`**,
+  **`sets ignore-pull-request-overrides`**,
   **`releases its packages in separate pull requests`**: set what
   [release-please configuration](#release-please-configuration) lists.
 - **`release-please refuses <dir>'s extra files: …`**: release-please cannot
@@ -2957,6 +2984,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   several, such as a nested commit of the override; L counts that entry's lines.
 - **`it has N BREAKING CHANGE footers, and release-please keeps only the last; state every break in one footer`**:
   merge the footers into one `BREAKING CHANGE:` paragraph.
+- **`it has the footer "Release-As: <value>", and release-please fails the run that versions a release from one that is not a SemVer version alone; …`**:
+  write the version alone, `Release-As: 1.2.3` or `Release-As: 1.2.3-rc.1`.
 - **`release-please reads "<header>" as part of the entry before it`**: an
   override (or commit) has a further `type(scope)!: ` entry; wrap it in
   `BEGIN_NESTED_COMMIT` … `END_NESTED_COMMIT`.
@@ -3107,8 +3136,8 @@ titled `Release notes`, naming a commit (short sha and subject) or
   `go.mod` replacements, and the simulated release.
 - `check-config.mjs`: the `check-config` command.
 - `commit-messages.mjs`: `entries`, `messageProblems`, `pullRequestCommits`,
-  `checkPullRequest`: what release-please loses of a commit message, a pull
-  request's commits and its override.
+  `checkPullRequest`: what release-please loses or refuses of a commit message,
+  a pull request's commits and its override.
 - `check-commits.mjs`: the `check-commits` command.
 - `docs-link.mjs`: `docsUrl(anchor)`, the link to this document a failure
   prints, at the ref the workflow pins.

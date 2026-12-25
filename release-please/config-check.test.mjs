@@ -158,6 +158,8 @@ test('a configuration the action cannot release from is refused, naming what to 
       [`${CONFIG} names no go-work-sum plugin: list it in plugins, or release-please-action, which lacks it, would release from the same file`]],
     [{ [CONFIG]: json({ ...config, 'always-update': false }) },
       [`${CONFIG} does not set always-update: an open release PR whose notes are unchanged would stay behind the branch's go.mod files`]],
+    [{ [CONFIG]: json({ ...config, 'ignore-pull-request-overrides': true }) },
+      [`${CONFIG} sets ignore-pull-request-overrides: release-please would read each commit of a pull request where check-commits read its commit override, and the release notes would lack what it cannot read of them; leave it unset`]],
     [{ [CONFIG]: json({ ...config, 'separate-pull-requests': true }) },
       [`${CONFIG} releases its packages in separate pull requests (separate-pull-requests is true, or unset with one package): set it to false; the go-work-sum plugin needs one release PR for every module`]],
     [{ [CONFIG]: json({ ...config, packages: { ...config.packages, state: { ...config.packages.state, component: 'state-module' } } }) },
