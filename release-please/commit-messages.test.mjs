@@ -6,6 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseConventionalCommits } from 'release-please/build/src/commit.js';
+import { Version } from 'release-please/build/src/version.js';
+import { DefaultVersioningStrategy } from 'release-please/build/src/versioning-strategies/default.js';
 import { checkPullRequest, entries, messageProblems, pullRequestCommits } from './commit-messages.mjs';
 
 // 4ef1715, the commit whose BREAKING CHANGE the parse 0.15.0 notes lost (#289).
@@ -133,6 +135,19 @@ const cases = [
     message: 'fix(a): one\n\nBEGIN_NESTED_COMMIT\nfeat(b): two\n\nScan(x(y)) was wrong.\nEND_NESTED_COMMIT',
     want: [],
   },
+  { name: 'a Release-As footer that is a version', message: 'chore(quarry): mark 1.0\n\nRelease-As: 1.0.0\nRefs #6', want: [] },
+  {
+    name: 'a Release-As footer with more than a version',
+    message: 'chore(quarry): mark 1.0\n\nRelease-As: 1.0.0 (final)',
+    want: [/^it has the footer "Release-As: 1\.0\.0 \(final\)", and release-please fails the run that versions a release from one that is not a SemVer version alone/],
+  },
+  {
+    name: 'a refused Release-As footer in one entry of two',
+    message: override('fix(a): one\n\nRelease-As: 2.0.0\n\nBEGIN_NESTED_COMMIT\nfeat(b): two\n\nrelease-as: next\nEND_NESTED_COMMIT'),
+    want: [/^its entry "feat\(b\): two" has the footer "Release-As: next"/],
+  },
+  // release-please reads the first Release-As footer of a commit.
+  { name: 'a version in the first of two Release-As footers', message: 'chore(a): mark it\n\nRelease-As: 2.0.0\nRelease-As: next', want: [] },
 ];
 
 test('messageProblems names what release-please loses of a message', () => {
@@ -175,6 +190,30 @@ test('entries split and parse a message as release-please does', () => {
     // The release-please override path reads the same text.
     const viaOverride = parseConventionalCommits([{ sha: 's', message: 'x', files: [], pullRequest: { body: override(message) } }], { debug() {}, error() {}, warn() {}, info() {}, trace() {} });
     assert.deepEqual(viaOverride.map(c => c.message), whole.parsed.map(c => c.header), tc.name);
+  }
+});
+
+// release-please versions a release from a commit's Release-As footer and
+// fails on one that is not a SemVer version alone: messageProblems must name
+// the values it fails on and no other. An upgrade that reads the footer
+// differently fails here.
+test('messageProblems names the Release-As footers release-please refuses', () => {
+  const quiet = { error() {}, warn() {}, info() {}, debug() {}, trace() {} };
+  const message = value => `chore(quarry): mark it\n\nRelease-As: ${value}`;
+  const released = value => {
+    const commits = parseConventionalCommits([{ sha: 's', message: message(value), files: [] }], quiet);
+    const next = new DefaultVersioningStrategy({ logger: quiet }).bump(Version.parse('1.0.0'), commits);
+    return next.toString();
+  };
+  for (const [value, want] of [['2.0.0', '2.0.0'], ['v2.0.0', '2.0.0'], ['2.0.0-rc.1', '2.0.0-rc.1'], ['2.0.0+build.5', '2.0.0+build.5']]) {
+    assert.deepEqual(messageProblems(message(value)), [], value);
+    assert.equal(released(value), want, value);
+  }
+  for (const value of ['2.0', '2.0.0.1', '2.0.0 (final)', '=2.0.0', '02.0.0', 'next']) {
+    const problems = messageProblems(message(value));
+    assert.equal(problems.length, 1, value);
+    assert.ok(problems[0].startsWith(`it has the footer "Release-As: ${value}", and release-please fails the run`), problems[0]);
+    assert.throws(() => released(value), /invalid Release-As version/, value);
   }
 });
 

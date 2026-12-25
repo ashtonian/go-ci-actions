@@ -3,6 +3,19 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.21.0
+
+- **release-please:** release-please 17.13.1, from 17.12.0. It fails the run
+  that versions a release from a `Release-As` footer that is not a SemVer
+  version alone (`invalid Release-As version`), where 17.12.0 took the first
+  version in the value, `1.2.3` of `1.2.3.4`. `check-commits` fails a pull
+  request whose commit or commit override carries such a footer, so it is
+  caught before main. `check-config` refuses `ignore-pull-request-overrides`,
+  which 17.13.0 adds: with it, release-please would read the commits of a pull
+  request where `check-commits` read its override. **Consumers** need no change,
+  unless a commit not yet released carries a `Release-As` footer that holds more
+  than a version: give the pull request that brought it a commit override.
+
 ## v1.20.0
 
 - **next-go:** a new action names the newest beta or release candidate of Go's

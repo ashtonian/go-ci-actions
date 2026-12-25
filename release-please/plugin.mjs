@@ -175,8 +175,8 @@ export class FirstParentLinkedVersions extends LinkedVersions {
 // package of strategy and config by: its strategy's component, or, for a
 // package tagged without one (include-component-in-tag false, as a root
 // module tagged v<version> is), the component config sets, '' when it sets
-// none. Such a package's getComponent() is '' (release-please 17.12.0 and
-// 17.13.0, strategies/base.js), and linked-versions' preconfigure skips a
+// none. Such a package's getComponent() is '' (release-please 17.13.1,
+// strategies/base.js), and linked-versions' preconfigure skips a
 // package whose getComponent() is '', so the group would release without it;
 // its run() already matches the config's component. Upstream's fix,
 // googleapis/release-please#1749, is open and unmerged: drop this override

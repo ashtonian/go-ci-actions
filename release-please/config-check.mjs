@@ -115,7 +115,7 @@ export async function extraFileUpdates(strategies) {
       for (const entry of strategy.extraFiles.filter(file => typeof file === 'object' && file.glob)) {
         const matched = await strategy.extraFilePaths(entry);
         if (matched.length > 0) continue;
-        // release-please 17.12.0 matches a package's glob against repository
+        // release-please 17.13.1 matches a package's glob against repository
         // paths, so one written from the package matches nothing.
         const fromRoot = entry.path.startsWith('/') ? '' : `; release-please matches it against repository paths, so write it from the root: /${posix.join(dir, entry.path)}`;
         findings.push(`${dir}'s extra-files glob ${entry.path} matches no tracked file${fromRoot}`);
@@ -332,6 +332,7 @@ export async function checkConfig(read, { configFile, manifestFile, tracked }) {
     findings.push(`${configFile} names no ${type} plugin: list it in plugins, or release-please-action, which lacks it, would release from the same file`);
   }
   if (!manifest.alwaysUpdate) findings.push(`${configFile} does not set always-update: an open release PR whose notes are unchanged would stay behind the branch's go.mod files`);
+  if (manifest.ignorePullRequestOverrides) findings.push(`${configFile} sets ignore-pull-request-overrides: release-please would read each commit of a pull request where check-commits read its commit override, and the release notes would lack what it cannot read of them; leave it unset`);
   if (manifest.separatePullRequests) findings.push(`${configFile} releases its packages in separate pull requests (separate-pull-requests is true, or unset with one package): set it to false; the go-work-sum plugin needs one release PR for every module`);
 
   const strategies = await manifest.getStrategiesByPath();
