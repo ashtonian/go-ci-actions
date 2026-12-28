@@ -17,6 +17,7 @@ need not run again.
 
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -268,7 +269,7 @@ def record(env, store=None):
     path = directory / RECEIPT_FILE
     path.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
     if store is None:
-        artifact.setup()
+        artifact.configure()
         store = artifact.Store()
     artifact.upload(store, name, str(path), RECEIPT_RETENTION_DAYS, missing="error")
     print(f"recorded {name}: run {receipt['run_id']} attempt {receipt['run_attempt']} checked {receipt['source']['sha']} "
@@ -314,9 +315,9 @@ class GitHub:
 def fetch_receipt(run, name, store=None):
     """The named receipt the run's final attempt stored, or None when it stored none."""
     if store is None:
-        artifact.setup()
+        artifact.configure()
         store = artifact.Store()
-    item = next((item for item in store.manifests(str(run["id"]), str(run["run_attempt"])) if item["name"] == name), None)
+    item = store.manifest(name, str(run["id"]), str(run["run_attempt"]))
     if item is None:
         return None
     with tempfile.TemporaryDirectory(prefix="acceptance-") as directory:
@@ -570,7 +571,7 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
             return Verdict(False, f"the latest validation run is older than max-age-hours: {where}", green_base)
         receipt = receipts(run, receipt_name())
         if receipt is None:
-            return Verdict(False, f"the validation run stored no receipt: {where}", green_base)
+            return Verdict(False, f"the validation run has no receipt, or one that has expired: {where}", green_base)
         check_receipt(receipt, run, repository, workflow)
         moved = validated_commit(api, receipt, run, source["sha"], before, head, source["tree"],
                                  tested if required is not None and selections is not None else None)
@@ -627,7 +628,7 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
     except NoReuse as error:
         return Verdict(False, f"{error}: every check runs", green_base)
     except (KeyError, TypeError, ValueError, AttributeError, OSError, subprocess.SubprocessError,
-            zipfile.BadZipFile, urllib.error.URLError) as error:
+            zipfile.BadZipFile, urllib.error.URLError, http.client.HTTPException) as error:
         return Verdict(False, f"acceptance evidence unavailable ({type(error).__name__}: {error}): every check runs", green_base)
 
 
@@ -651,12 +652,18 @@ def main():
             stream.write(f"Acceptance: {'reused' if verdict.reused else 'not reused'}, {verdict.reason}\n")
 
 
-if __name__ == "__main__":
+def cli():
+    """Run main, ending the step with one line for a failure it expects."""
     try:
         main()
     except urllib.error.HTTPError as error:
         print(f"acceptance failed: HTTP {error.code} ({error.reason})", file=sys.stderr)
         sys.exit(1)
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError, zipfile.BadZipFile,
+            http.client.HTTPException) as error:
         print(f"acceptance failed: {error}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli()

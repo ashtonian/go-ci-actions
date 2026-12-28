@@ -1,3 +1,4 @@
+import http.client
 import http.server
 import importlib.util
 import io
@@ -248,6 +249,26 @@ class AcceptanceTests(Harness):
         self.assertEqual(uploaded["body"]["source"]["sha"], self.fixture.pull_merge)
         self.assertEqual((uploaded["retention"], uploaded["missing"]), (7, "error"))
 
+    def test_recording_and_reading_a_receipt_leave_the_jobs_later_steps_unconfigured(self):
+        buckets = []
+
+        class Store:
+            def __init__(self):
+                buckets.append(os.environ["CI_ARTIFACT_BUCKET"])
+
+            def manifest(self, *_):
+                return None
+
+        step = {"INPUT_ENDPOINT": "https://artifacts.example.test", "INPUT_BUCKET": "step-bucket",
+                "GITHUB_ENV": str(self.root / "github-env")}
+        (self.root / "github-env").write_text("")
+        with patch.dict(os.environ, step), patch.object(acceptance.artifact, "Store", Store), \
+                patch.object(acceptance.artifact, "upload", lambda *_args, **_kwargs: None):
+            self.checked_out(self.fixture.pull_merge, lambda: acceptance.record(self.pull_env()))
+            self.assertIsNone(acceptance.fetch_receipt({"id": 41, "run_attempt": 1}, "acceptance"))
+        self.assertEqual(buckets, ["step-bucket", "step-bucket"])
+        self.assertEqual((self.root / "github-env").read_text(), "")
+
     def test_the_pull_requests_validation_of_this_merge_is_reused(self):
         (reused, reason), api = self.verify()
         self.assertTrue(reused, reason)
@@ -297,6 +318,23 @@ class AcceptanceTests(Harness):
                 (reused, reason), _ = self.verify(**case)
                 self.assertFalse(reused, reason)
                 self.assertIsNone(self.verdict.remaining, "every required job runs")
+
+    def test_a_receipt_the_store_cuts_short_is_evidence_unavailable(self):
+        def cut_short(run, name):
+            raise http.client.IncompleteRead(b"")
+
+        api = FakeAPI([self.run_record()], [self.trunk_run()], self.commits, self.jobs)
+        verdict = acceptance.verify(self.push_env(), api=api, receipts=cut_short, now=lambda: NOW)
+        self.assertFalse(verdict.reused, verdict.reason)
+        self.assertIn("acceptance evidence unavailable (IncompleteRead", verdict.reason)
+        self.assertIsNone(verdict.remaining, "every required job runs")
+
+    def test_recording_a_receipt_the_store_cuts_short_ends_the_step_with_one_line(self):
+        with patch.object(acceptance, "main", side_effect=http.client.IncompleteRead(b"", 30)), \
+                patch("sys.stderr", io.StringIO()) as stderr, self.assertRaises(SystemExit) as stopped:
+            acceptance.cli()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(stderr.getvalue(), "acceptance failed: IncompleteRead(0 bytes read, 30 more expected)\n")
 
     def test_a_receipt_names_a_commit_github_shows_as_this_merge_checked_before_the_run(self):
         # The receipt is written by a job of the pull request run, so its
@@ -721,9 +759,12 @@ class AcceptanceTests(Harness):
         self.assertIn("connection refused", reason)
 
     def test_receipt_archive_holds_exactly_the_receipt(self):
+        asked = []
+
         class Store:
-            def manifests(self, run_id, attempt):
-                return [{"name": "acceptance", "key": "k", "size": 1, "sha256": "x"}]
+            def manifest(self, name, run_id, attempt):
+                asked.append((name, run_id, attempt))
+                return {"name": "acceptance", "key": "k", "size": 1, "sha256": "x"} if name == "acceptance" else None
 
         def fetch(files):
             def write(store, item, archive, max_bytes):
@@ -738,6 +779,8 @@ class AcceptanceTests(Harness):
         with patch.object(acceptance.artifact, "fetch", fetch({"acceptance.json": '{"version": 2}'})):
             self.assertEqual(acceptance.fetch_receipt(run, "acceptance", Store()), {"version": 2})
             self.assertIsNone(acceptance.fetch_receipt(run, "other", Store()))
+        final = (str(run["id"]), str(run["run_attempt"]))
+        self.assertEqual(asked, [("acceptance", *final), ("other", *final)], "the receipt of the run's final attempt, by name")
         with patch.object(acceptance.artifact, "fetch", fetch({"acceptance.json": "{}", "extra": "x"})), \
                 self.assertRaises(ValueError):
             acceptance.fetch_receipt(run, "acceptance", Store())

@@ -6,6 +6,8 @@ import base64
 import fnmatch
 import glob
 import hashlib
+import http.client
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -25,6 +27,11 @@ import zipfile
 MAX_DOCUMENT = 16 * 1024 * 1024
 MAX_EXTRACTED = 50 * 1024**3
 AUDIENCE = "ci-artifacts"
+DEFAULT_BUCKET = "ci-artifacts"
+# S3's answer for an object that is not there. A bucket that is not there is
+# a 404 as well (NoSuchBucket), and that one is a configuration to report.
+NO_SUCH_KEY = b"<Code>NoSuchKey</Code>"
+MAX_ERROR_DOCUMENT = 64 * 1024
 # GitHub's OIDC token service answers 503 for many seconds at a time, and
 # @actions/core retries it ten times. Six attempts wait up to 31 s in all.
 RETRY_DELAYS = (1, 2, 4, 8, 16)
@@ -80,6 +87,31 @@ def mask_host(endpoint):
         print("::add-mask::" + host, file=sys.stderr)
 
 
+def whole(response, method, received):
+    """Raise for a body that ends before the length its response declares.
+
+    A read of a given size returns what arrived, so only this tells an answer
+    the connection cut short from a complete one. The length is read as
+    http.client reads it. A chunked body's length is its chunks', whatever the
+    header says, and its read raises the same error itself; an answer to a
+    HEAD, a 204 or a 304 may declare a length and carries no body.
+    """
+    if method == "HEAD" or response.status in (204, 304):
+        return
+    if (response.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+        return
+    try:
+        declared = int(response.headers.get("Content-Length") or "")
+    except ValueError:
+        return
+    if received < declared:
+        raise http.client.IncompleteRead(b"", declared - received)
+
+
+class NoSuchKey(urllib.error.HTTPError):
+    """A 404 whose document says the bucket holds no object at the key."""
+
+
 class Store:
     def __init__(self, endpoint=None, bucket=None):
         self.endpoint = (endpoint or os.environ.get("CI_ARTIFACT_ENDPOINT", "")).rstrip("/")
@@ -90,7 +122,7 @@ class Store:
             raise ValueError("CI_ARTIFACT_ENDPOINT must be HTTPS (cluster service HTTP is allowed)")
         if url.username or url.password or url.query or url.fragment or url.path not in ("", "/"):
             raise ValueError("artifact endpoint must be an origin without credentials or a path")
-        self.bucket = bucket or os.environ.get("CI_ARTIFACT_BUCKET", "ci-artifacts")
+        self.bucket = bucket or os.environ.get("CI_ARTIFACT_BUCKET", "") or DEFAULT_BUCKET
         if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", self.bucket):
             raise ValueError("invalid artifact bucket")
         self.repository_id = positive(os.environ.get("GITHUB_REPOSITORY_ID", ""), "repository ID")
@@ -110,7 +142,11 @@ class Store:
         url += ("&" if "?" in url else "?") + urllib.parse.urlencode({"audience": AUDIENCE})
         req = urllib.request.Request(url, headers={"Authorization": "Bearer " + request_token})
         with self.opener.open(req, timeout=30) as response:
-            token = json.loads(response.read(MAX_DOCUMENT + 1))["value"]
+            body = response.read(MAX_DOCUMENT + 1)
+            if len(body) > MAX_DOCUMENT:
+                raise ValueError("GitHub OIDC token response exceeds document limit")
+            whole(response, "GET", len(body))
+            token = json.loads(body)["value"]
         claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "==="))
         for key, value in (("repository_id", self.repository_id), ("run_id", self.run_id), ("run_attempt", self.attempt)):
             if str(claims.get(key)) != value:
@@ -143,7 +179,7 @@ class Store:
                     data = stream
                     auth["Content-Length"] = str(body.stat().st_size)
                 req = urllib.request.Request(url, data=data, headers=auth, method=method)
-                with self.opener.open(req, timeout=120) as response:
+                with self.answer(req, method) as response:
                     if target:
                         with Path(target).open("wb") as dest:
                             size = 0
@@ -152,16 +188,21 @@ class Store:
                                 if size > max_bytes:
                                     raise ValueError("artifact transfer exceeds its byte limit")
                                 dest.write(chunk)
+                        whole(response, method, size)
                         return b"", dict(response.headers)
                     result = response.read(MAX_DOCUMENT + 1)
                     if len(result) > MAX_DOCUMENT:
                         raise ValueError("artifact response exceeds document limit")
+                    whole(response, method, len(result))
                     return result, dict(response.headers)
             except urllib.error.HTTPError as exc:
                 if exc.code not in RETRY_STATUS or attempt == attempts - 1:
                     raise
                 failure, delay = f"HTTP {exc.code}", retry_delay(exc.headers, RETRY_DELAYS[attempt])
-            except (TimeoutError, urllib.error.URLError, ConnectionError) as exc:
+                # The error holds the response open.
+                exc.close()
+            # An answer cut short mid-body is an HTTPException, not a URLError.
+            except (TimeoutError, urllib.error.URLError, ConnectionError, http.client.HTTPException) as exc:
                 if attempt == attempts - 1:
                     raise
                 failure, delay = getattr(exc, "reason", None) or exc, RETRY_DELAYS[attempt]
@@ -173,6 +214,30 @@ class Store:
             time.sleep(delay)
         raise RuntimeError("artifact request exhausted retries")
 
+    def answer(self, req, method):
+        """The gateway's response to req. A 404 for a key the bucket does not hold is NoSuchKey.
+
+        The error's document tells that from the 404 for a missing bucket. It
+        is read here, inside request's retries: one cut short is retried like
+        any other answer.
+        """
+        try:
+            return self.opener.open(req, timeout=120)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:
+                raise
+            # The error holds the response open.
+            with exc:
+                document = exc.read(MAX_ERROR_DOCUMENT)
+                if len(document) < MAX_ERROR_DOCUMENT:
+                    whole(exc, method, len(document))
+            if NO_SUCH_KEY not in document:
+                raise
+            absent = NoSuchKey(exc.url, exc.code, exc.reason, exc.headers, io.BytesIO())
+            # It holds nothing to read, so nothing its catcher must close.
+            absent.close()
+            raise absent from exc
+
     def put(self, key, content, digest, overwrite=False):
         headers = {"Content-Type": "application/zip" if isinstance(content, Path) else "application/json",
                    "x-amz-meta-sha256": digest}
@@ -183,13 +248,42 @@ class Store:
         except urllib.error.HTTPError as exc:
             if exc.code != 412 or overwrite:
                 raise
+            exc.close()
             _, existing = self.request("HEAD", key)
             if next((v for k, v in existing.items() if k.lower() == "x-amz-meta-sha256"), None) != digest:
                 raise ValueError("artifact name already exists with different contents; use a unique name") from exc
 
-    def manifests(self, run_id=None, attempt=None):
+    def read_manifest(self, key, run_id):
+        """The manifest stored at key, checked against the identity the key names."""
+        content, _ = self.request("GET", key)
+        item = json.loads(content)
+        validate_manifest(item, self.repository_id, run_id)
+        if key != manifest_key(item):
+            raise ValueError("artifact manifest identity differs from its key")
+        return item
+
+    def manifest(self, name, run_id=None, attempt=None):
+        """The named artifact's unexpired manifest in one attempt of a run, or None: one request, for its key."""
+        run_id = positive(run_id or self.run_id, "run ID")
+        attempt = positive(attempt or self.attempt, "run attempt")
+        key = manifest_key({"repository_id": self.repository_id, "run_id": run_id, "run_attempt": attempt, "name": name})
+        try:
+            item = self.read_manifest(key, run_id)
+        except NoSuchKey:
+            return None
+        return item if item["expires_at"] > time.time() else None
+
+    def manifests(self, run_id=None, attempt=None, name=""):
+        """The run's unexpired manifests, each name's latest up to attempt; with name, that artifact's alone.
+
+        A key carries its attempt and the hash of its artifact's name, so the
+        listing alone tells which manifests to fetch: one per attempt that
+        stored the name, not one per artifact of the run.
+        """
         run_id = positive(run_id or self.run_id, "run ID")
         prefix = f"metadata/{self.repository_id}/{run_id}/"
+        shape = re.compile(re.escape(prefix) + r"([1-9][0-9]*)/([0-9a-f]{64})\.json")
+        wanted = name_hash(name) if name else ""
         query = {"list-type": "2", "prefix": prefix, "max-keys": "1000"}
         found = {}
         count = 0
@@ -198,17 +292,16 @@ class Store:
             root = ET.fromstring(document)
             for row in root.findall("{*}Contents"):
                 key = row.findtext("{*}Key", "")
-                if not key.startswith(prefix) or not key.endswith(".json"):
+                parsed = shape.fullmatch(key)
+                if not parsed:
                     raise ValueError("artifact listing escaped the requested run")
                 count += 1
                 if count > 10000:
                     raise ValueError("artifact listing exceeds 10000 manifests")
-                content, _ = self.request("GET", key)
-                item = json.loads(content)
-                validate_manifest(item, self.repository_id, run_id)
-                if key != manifest_key(item):
-                    raise ValueError("artifact manifest identity differs from its key")
-                if item["expires_at"] <= time.time() or (attempt and int(item["run_attempt"]) > int(attempt)):
+                if (attempt and int(parsed[1]) > int(attempt)) or (wanted and parsed[2] != wanted):
+                    continue
+                item = self.read_manifest(key, run_id)
+                if item["expires_at"] <= time.time():
                     continue
                 old = found.get(item["name"])
                 if not old or int(old["run_attempt"]) < int(item["run_attempt"]):
@@ -365,7 +458,7 @@ def fetch(store, item, archive, max_bytes=MAX_EXTRACTED):
 def download(store, destination, name="", pattern="", run_id=None, attempt=None, merge=False, archive_only=False, max_bytes=MAX_EXTRACTED):
     if not 0 < max_bytes <= MAX_EXTRACTED:
         raise ValueError("download byte limit must be positive and at most 50 GiB")
-    found = store.manifests(run_id, attempt)
+    found = store.manifests(run_id, attempt, name)
     matches = [item for item in found if (not name or item["name"] == name) and (not pattern or fnmatch.fnmatchcase(item["name"], pattern))]
     if name and not matches:
         raise ValueError("named artifact was not found or has expired")
@@ -384,19 +477,31 @@ def download(store, destination, name="", pattern="", run_id=None, attempt=None,
     return matches
 
 
-def setup():
+def configure():
+    """Resolve this step's endpoint and bucket, each from its input, else the job's variable, into
+    this process's environment, and return the configuration. A step's input is its own: it does
+    not reach the job's later steps."""
     endpoint = input_value("endpoint") or os.environ.get("CI_ARTIFACT_ENDPOINT", "")
-    bucket = input_value("bucket", "ci-artifacts")
+    bucket = input_value("bucket") or os.environ.get("CI_ARTIFACT_BUCKET", "") or DEFAULT_BUCKET
     if not endpoint:
         raise ValueError("set the CI_ARTIFACT_ENDPOINT repository secret or runner environment")
     mask_host(endpoint)
-    for key, value in (("CI_ARTIFACT_ENDPOINT", endpoint), ("CI_ARTIFACT_BUCKET", bucket), ("CI_ARTIFACT_TOOL", str(Path(__file__).resolve()))):
+    configuration = {"CI_ARTIFACT_ENDPOINT": endpoint, "CI_ARTIFACT_BUCKET": bucket, "CI_ARTIFACT_TOOL": str(Path(__file__).resolve())}
+    for key, value in configuration.items():
         if "\n" in value or "\r" in value:
             raise ValueError("artifact configuration contains a newline")
         os.environ[key] = value
-        if os.environ.get("GITHUB_ENV"):
-            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
-                stream.write(f"{key}={value}\n")
+    return configuration
+
+
+def setup():
+    """artifact-setup: the configuration, for this process and for the job's later steps."""
+    configuration = configure()
+    if not os.environ.get("GITHUB_ENV"):
+        return
+    with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+        for key, value in configuration.items():
+            stream.write(f"{key}={value}\n")
 
 
 def main():
@@ -410,10 +515,11 @@ def main():
     parser.add_argument("--archive", action="store_true")
     parser.add_argument("--max-bytes", type=int, default=MAX_EXTRACTED)
     args = parser.parse_args()
-    if args.command.startswith("action-") or args.command == "setup":
-        setup()
     if args.command == "setup":
+        setup()
         return
+    if args.command.startswith("action-"):
+        configure()
     store = Store()
     if args.command in ("upload", "action-upload"):
         retention = int(input_value("retention-days", "0") or "0")
@@ -431,13 +537,18 @@ def main():
         print(json.dumps(store.manifests(args.run_id, args.run_attempt)))
 
 
-if __name__ == "__main__":
+def cli():
+    """Run main, ending the step with one line for a failure it expects."""
     try:
         main()
     except urllib.error.HTTPError as exc:
         host = urllib.parse.urlsplit(exc.url or "").hostname or "an unknown host"
         print(f"artifact request failed: HTTP {exc.code} ({exc.reason}) from {host}", file=sys.stderr)
         sys.exit(1)
-    except (ValueError, OSError, KeyError, zipfile.BadZipFile) as exc:
+    except (ValueError, OSError, KeyError, zipfile.BadZipFile, http.client.HTTPException) as exc:
         print(f"artifact operation failed: {exc}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli()

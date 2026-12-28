@@ -5,8 +5,8 @@ inputs:
     description: "SeaweedFS artifact origin; normally supplied by secrets.CI_ARTIFACT_ENDPOINT."
     default: ""
   bucket:
-    description: "Artifact bucket."
-    default: "ci-artifacts"
+    description: "Artifact bucket; defaults to the job's CI_ARTIFACT_BUCKET, else ci-artifacts."
+    default: ""
   name:
     description: "Exact name; omit to download all matching artifacts."
     default: ""

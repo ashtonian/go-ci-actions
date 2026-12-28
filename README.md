@@ -920,6 +920,9 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
   behind the default branch, so the merge's tree differs.
 - `older than max-age-hours`: the pull request sat longer than
   `max-age-hours`.
+- `has no receipt, or one that has expired`: the run's acceptance job did not
+  record (it did not run, or record refused a failed job), or the receipt is
+  past its seven days.
 - `the push runs <jobs>`: GitHub shows those jobs did not pass in the run
   (skipped, failed, absent) or the parent's scope selected less for them
   than the push needs; `job names the run cannot tell apart` adds that two
