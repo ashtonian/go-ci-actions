@@ -986,7 +986,11 @@ and `token` (`github.token`; needs `actions: read`). Outputs: `passed`,
 `passed-jobs` (JSON array of the named jobs that passed) and `reason` (each
 job's decision), which the log repeats. A job that gates on one of several
 names reads `contains(fromJSON(needs.history.outputs.passed-jobs), 'soak')`. It makes at most `lookback + 1` API calls,
-each with a 10-second timeout.
+each with a 10-second timeout. A call that fails in transit, times out or is
+answered 429, 500, 502, 503 or 504 is made up to three times, 1 s and then
+2 s apart, or after the server's `Retry-After` when that is longer and at
+most 10 s; each retry logs a line. `scope` reads the run history through the
+same client.
 
 ## Go's next release
 
@@ -1196,7 +1200,10 @@ its lockfile and runs its tests (`npm test` there), then the packaged action's
 `check-config` over a recorded Go workspace. The history tests cover already-passed's decision over earlier runs and the
 packaged action against a stub API. The buildx-cache tests cover the tag per
 ref and platform, the GitHub-cache fallback, input validation, and the
-packaged action refusing a multi-platform cache on a two-node builder. The scope tests cover globs, Go package
+packaged action refusing a multi-platform cache on a two-node builder; the
+history tests also cover the API client's retries against a local server
+that drops the connection, answers 429, 500, 502, 503 and 504 with and
+without `Retry-After`, redirects, and refuses with 403 and 404. The scope tests cover globs, Go package
 patterns, configuration errors, each event's base, job selection, and the
 packaged action over real shallow clones (a pull request merge whose base it
 fetches, a push against a stubbed green run, every fallback to a full run,

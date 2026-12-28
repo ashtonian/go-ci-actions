@@ -357,7 +357,7 @@ async function runScope(t, repo, {event, payload, inputs = {}, routes = {}}) {
     // serves several lookups.
     const route = routes[url.pathname];
     const body = typeof route === 'function' ? route(Object.fromEntries(url.searchParams)) : route;
-    response.statusCode = body ? 200 : 500;
+    response.statusCode = body ? 200 : 404;
     response.end(body ? JSON.stringify(body) : '');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -640,7 +640,7 @@ test('packaged action refuses a history job the history workflow does not define
   const {outputs, stdout} = await runScope(t, repo, {event: 'push', payload: {}, inputs: {...inputs, 'INPUT_HISTORY-JOBS': 'ci'},
     routes: {'/repos/o/r/actions/workflows/release.yml/runs': {workflow_runs: [pipelineRun({head_sha: repo.base})]}}});
   assert.equal(outputs.full, 'true');
-  assert.match(stdout, /::warning::run history unavailable \(GET actions\/runs\/8\/jobs: HTTP 500\); every job runs/);
+  assert.match(stdout, /::warning::run history unavailable \(GET actions\/runs\/8\/jobs: HTTP 404\); every job runs/);
 });
 
 test('packaged action works on a checkout in a subdirectory beside a replaced sibling', async t => {

@@ -1,7 +1,7 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {alreadyPassed, lookback, matches, workflowFile} = require('../lib/history.cjs');
+const {alreadyPassed, github, lookback, matches, workflowFile} = require('../lib/history.cjs');
 
 const SHA = 'a'.repeat(40);
 const run = (id, sha = SHA) => ({id, head_sha: sha, html_url: 'https://github.com/o/r/actions/runs/' + id});
@@ -100,7 +100,7 @@ async function runAction(t, routes) {
     const url = new URL(request.url, 'http://stub');
     requests.push({path: url.pathname, query: Object.fromEntries(url.searchParams), auth: request.headers.authorization});
     const body = routes[url.pathname];
-    response.statusCode = body ? 200 : 500;
+    response.statusCode = body ? 200 : 404;
     response.end(body ? JSON.stringify(body) : '');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -134,5 +134,62 @@ test('packaged action reads the workflow history and skips the running run', asy
 test('packaged action runs the jobs when the history is unavailable', async t => {
   const result = await runAction(t, {});
   assert.equal(result.passed, 'false');
-  assert.match(result.stdout, /::notice::history unavailable \(GET actions\/workflows\/nightly\.yml\/runs: HTTP 500\); the jobs run/);
+  assert.match(result.stdout, /::notice::history unavailable \(GET actions\/workflows\/nightly\.yml\/runs: HTTP 404\); the jobs run/);
+});
+
+// An API that gives each answer in turn, then the last one again; with
+// "reset" it drops the connection instead.
+async function flakyApi(t, answers) {
+  const http = require('node:http');
+  let served = 0;
+  const server = http.createServer((request, response) => {
+    const answer = answers[Math.min(served, answers.length - 1)];
+    served++;
+    if (answer === 'reset') return request.socket.destroy();
+    response.writeHead(answer.status, answer.headers || {});
+    response.end(JSON.stringify(answer.body || {}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const waits = [], lines = [];
+  const get = github({GITHUB_API_URL: 'http://127.0.0.1:' + server.address().port, GITHUB_REPOSITORY: 'o/r'}, 'tok',
+    {sleep: async ms => { waits.push(ms); }, log: line => lines.push(line)});
+  return {get, waits, lines, served: () => served};
+}
+
+test('a request that fails in passing is made again', async t => {
+  const ok = {status: 200, body: {total_count: 1}};
+  const cases = [
+    {name: 'a dropped connection', answers: ['reset', ok], waits: [1000]},
+    {name: 'a 502, then a 503', answers: [{status: 502}, {status: 503}, ok], waits: [1000, 2000]},
+    {name: 'a 429 that names a longer wait', answers: [{status: 429, headers: {'retry-after': '7'}}, ok], waits: [7000]},
+    {name: 'a 503 that names a shorter one', answers: [{status: 503, headers: {'retry-after': '0'}}, ok], waits: [1000]},
+    {name: 'a 500, then a 504', answers: [{status: 500}, {status: 504}, ok], waits: [1000, 2000]},
+  ];
+  for (const {name, answers, waits} of cases) {
+    const api = await flakyApi(t, answers);
+    assert.deepEqual(await api.get('actions/runs', {per_page: '1'}), {total_count: 1}, name);
+    assert.deepEqual(api.waits, waits, name);
+    assert.equal(api.served(), answers.length, name);
+    assert.match(api.lines[0], /^GET actions\/runs: .+; attempt 1 of 3, retrying in \d+ s$/, name);
+  }
+});
+
+test('a request is made three times at most, and once when another attempt cannot help', async t => {
+  const cases = [
+    {name: 'a server that keeps failing', answers: [{status: 500}], served: 3, waits: [1000, 2000], error: /^GET actions\/runs: HTTP 500$/},
+    {name: 'a connection that keeps dropping', answers: ['reset'], served: 3, waits: [1000, 2000], error: /^GET actions\/runs: \S/},
+    {name: 'a missing resource', answers: [{status: 404}], served: 1, waits: [], error: /HTTP 404$/},
+    {name: 'a refused token', answers: [{status: 403, headers: {'retry-after': '1'}}], served: 1, waits: [], error: /HTTP 403$/},
+    {name: 'a redirect, which is not followed', answers: [{status: 302, headers: {location: 'http://127.0.0.1:1/elsewhere'}}], served: 1,
+      waits: [], error: /HTTP 302$/},
+    {name: 'a wait longer than the action will sit', answers: [{status: 429, headers: {'retry-after': '3600'}}], served: 1, waits: [],
+      error: /HTTP 429$/},
+  ];
+  for (const {name, answers, served, waits, error} of cases) {
+    const api = await flakyApi(t, answers);
+    await assert.rejects(api.get('actions/runs', {}), {message: error}, name);
+    assert.equal(api.served(), served, name);
+    assert.deepEqual(api.waits, waits, name);
+  }
 });
