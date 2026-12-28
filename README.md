@@ -442,8 +442,18 @@ changed".
   once per `go-builds` configuration, unioned, and computes the affected
   packages: each package that holds a changed file,
   plus every package whose build or tests depend on one, across modules. A
-  file belongs to the package of its directory, of an ancestor whose
-  `testdata` tree holds it, or that embeds it. A package that fails to load is
+  file belongs to the package of its directory, or else of the nearest
+  ancestor whose `testdata` tree holds it, and to every package whose
+  `//go:embed` patterns cover it, its tests' patterns included, wherever
+  that package lives: a file two packages embed selects both, and so does a
+  file one package embeds from another's directory. A file that is there
+  belongs to the packages `go list` reports as embedding it. A removed file is
+  matched against the patterns themselves, as `go build` read them before:
+  each segment as Go's `path.Match` matches it, a directory's tree without
+  names that start with `.` or `_` (kept by `all:`), never a `.git`, `.hg`,
+  `.bzr` or `.svn` directory, and never below a directory that holds a
+  go.mod. Deleting an embedded file so selects its embedders. A package that
+  fails to load is
   always affected; one whose files the tags exclude is not broken. A test
   that reads a file outside its package at run time (`../../docs/*.md`)
   declares it in `go-owners`, which maps a glob to the package directories
@@ -457,11 +467,16 @@ changed".
 - **Binaries.** A job that tests built binaries (a compliance suite, a soak,
   a release snapshot) names them in `go-binaries` (`["./cmd/appd"]`,
   relative to `go-directory`) instead of `go`. It runs when a file the
-  binaries' build reads changed: the GoFiles, CgoFiles, SFiles, CFiles,
-  HFiles, SysoFiles and EmbedFiles of every package in their `go list -deps`
-  closure that lives in the checkout, their modules' go.mod and go.sum, and
-  go.work. A change to a test file or testdata does not select it; its own
-  harness goes in its `paths`. Every changed file counts, `go-ignore`d ones
+  binaries' build reads changed: the Go, cgo, C, C++, Objective-C, Fortran,
+  assembly, SWIG and `.syso` sources and the embedded files of every package
+  in their `go list -deps` closure that lives in the checkout, their modules'
+  go.mod and go.sum, and go.work. A source file beside such a package's
+  sources counts whether or not the build reads it now, so one that was
+  removed, or that a build constraint the change added excludes, still
+  selects the job. A removed file counts too when one of the package's embed
+  patterns covered it. A change to a test file or testdata does not select it;
+  its own harness goes in its `paths`. Every changed file counts,
+  `go-ignore`d ones
   too, since a binary can embed a document. A full Go scope (a manifest, an
   unowned file, `go list` failing) or a closure that does not load selects it.
   Its selection is `"all"`: it checks the binaries whole. A job names `go` or
@@ -1184,7 +1199,10 @@ Go jobs narrowed to affected packages, and history runs judged by
 `history-jobs`: a run failed outside the named jobs, a named job failed,
 cancelled or skipped, a rerun that passed, and an undefined ID). The affected-package tests run real
 `go list` over a three-module workspace: reverse dependencies across modules
-and through external tests, testdata and embedded files, build tags, packages
+and through external tests, testdata, files embedded by one package or two
+from any directory, removed files matched against embed patterns (the
+pattern table is also put to Go's own `path.Match`), a binary's
+removed sources and embeds, build tags, packages
 that fail to load, and every case that affects every package. They need Go on
 PATH, so the smoke job runs them after setup; outside Actions they skip without
 Go.

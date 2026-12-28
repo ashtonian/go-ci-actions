@@ -87,7 +87,7 @@ function goGraph({workspace: given, directory, builds}) {
   return {workspace, root, modules,
     // One package graph per build configuration, unioned.
     entries: () => once('packages', () => listAll(['-test', '-json=' + LIST_FIELDS], modules.map(module => module.Path + '/...'))),
-    closure: job => once('binaries ' + job.id, () => binaryClosure(workspace, root, listAll(['-deps', '-json=' + CLOSURE_FIELDS], job.binaries)))};
+    closure: job => once('binaries ' + job.id, () => binaryClosure(workspace, root, listAll(['-deps', '-json=' + CLOSURE_FIELDS], job.binaries), fs.existsSync))};
 }
 // The affected Go packages for the changed files outside go-ignore, or every
 // package when the change set is unknown (a full run, a shared input). A
@@ -111,7 +111,7 @@ function goScope(graph, {full, sharedFull, files, ignore, owners, jobs}) {
     if (!result.full) {
       for (const job of jobs.filter(candidate => candidate.binaries.length)) {
         const closure = graph.closure(job);
-        const file = changed.find(candidate => closure.files.has(candidate));
+        const file = changed.find(candidate => closure.files.has(candidate) || closure.before(candidate));
         if (file) binaries[job.id] = 'the build of ' + job.binaries.join(', ') + ' reads ' + path.relative(workspace, file);
         else if (closure.broken) binaries[job.id] = 'the build of ' + job.binaries.join(', ') + ' does not load (' + closure.broken + ')';
       }

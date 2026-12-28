@@ -304,8 +304,13 @@ function readCommandFile(file) {
   }
   return values;
 }
+// Writes each file; null content removes it.
 function write(root, files) {
   for (const [name, content] of Object.entries(files)) {
+    if (content === null) {
+      fs.rmSync(path.join(root, name));
+      continue;
+    }
     fs.mkdirSync(path.dirname(path.join(root, name)), {recursive: true});
     fs.writeFileSync(path.join(root, name), content);
   }
@@ -673,8 +678,12 @@ test('packaged action selects a binary job only when the binary\'s build closure
   const files = {
     'go.mod': 'module example.com/m\n\ngo 1.22\n',
     'cmd/app/main.go': 'package main\n\nimport _ "example.com/m/pkg/foo"\n\nfunc main() {}\n',
-    'pkg/foo/foo.go': 'package foo\n',
+    'pkg/foo/foo.go': 'package foo\n\nimport "embed"\n\n//go:embed assets\nvar Assets embed.FS\n',
+    'pkg/foo/extra.go': 'package foo\n',
+    'pkg/foo/assets/a.txt': 'a\n',
+    'pkg/foo/assets/b.txt': 'b\n',
     'pkg/foo/foo_test.go': 'package foo\n\nimport "testing"\n\nfunc TestFoo(t *testing.T) {}\n',
+    'pkg/foo/extra_test.go': 'package foo\n',
     'pkg/foo/testdata/case.txt': 'case\n',
     'pkg/bar/bar.go': 'package bar\n',
     'harness/run.sh': '#!/bin/sh\n',
@@ -685,8 +694,15 @@ test('packaged action selects a binary job only when the binary\'s build closure
     [{'pkg/foo/foo_test.go': 'package foo\n\nimport "testing"\n\nfunc TestFoo(t *testing.T) { t.Log(1) }\n'}, ['test'], 'a test file'],
     [{'pkg/foo/testdata/case.txt': 'changed\n'}, ['test'], 'testdata'],
     [{'pkg/bar/bar.go': 'package bar\n\nconst X = 1\n'}, ['test'], 'a package the binary does not import'],
-    [{'pkg/foo/foo.go': 'package foo\n\nconst X = 1\n'}, ['test', 'compliance'], 'a package the binary builds'],
+    [{'pkg/foo/extra.go': 'package foo\n\nconst X = 1\n'}, ['test', 'compliance'], 'a package the binary builds'],
+    [{'pkg/foo/assets/a.txt': 'changed\n'}, ['test', 'compliance'], 'a file the binary embeds'],
     [{'harness/run.sh': '#!/bin/sh\nexit 0\n'}, ['compliance'], 'its own harness'],
+    // A removed file is in none of go list's lists.
+    [{'pkg/foo/extra.go': null}, ['test', 'compliance'], 'a removed source file of a package the binary builds'],
+    [{'pkg/foo/assets/b.txt': null}, ['test', 'compliance'], 'a removed file the binary embedded'],
+    [{'pkg/foo/extra_test.go': null}, ['test'], 'a removed test file'],
+    // So is a file a build constraint excludes, which the build read until the change added the constraint.
+    [{'pkg/foo/extra.go': '//go:build never\n\npackage foo\n'}, ['test', 'compliance'], 'a source file the change excludes from the build'],
   ];
   for (const [change, expected, name] of cases) {
     const repo = repository(t, files, change);
