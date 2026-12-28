@@ -1,4 +1,5 @@
-// The first-parent plugin, named in release-please-config.json's plugins.
+// The first-parent plugin, named in release-please-config.json's plugins, by
+// name alone or as { "type": "first-parent", "entries": "merges" | "commits" }.
 import { registerPlugin } from 'release-please';
 import { parseConventionalCommits } from 'release-please/build/src/commit.js';
 import { ROOT_PROJECT_PATH } from 'release-please/build/src/manifest.js';
@@ -7,15 +8,24 @@ import { LinkedVersions } from 'release-please/build/src/plugins/linked-versions
 import { CommitExclude } from 'release-please/build/src/util/commit-exclude.js';
 import { CommitSplit } from 'release-please/build/src/util/commit-split.js';
 import { messageProblems } from './commit-messages.mjs';
-import { firstParentCommits, typeRanker } from './first-parent.mjs';
+import { firstParentCommits, overridingMerge, typeRanker, warnUnreadable } from './first-parent.mjs';
 import { GO_WORK_SUM, GoWorkSumPlugin } from './go-work-sum.mjs';
 import { escapeNotes } from './release-body.mjs';
 
 export const FIRST_PARENT = 'first-parent';
 
+// What stands for a merged pull request in the release notes, the plugin's
+// entries setting: its merge, or each of its branch commits.
+export const MERGES = 'merges';
+export const COMMITS = 'commits';
+
 export class FirstParentPlugin extends ManifestPlugin {
-  constructor(github, targetBranch, repositoryConfig, history, logger) {
+  constructor(github, targetBranch, repositoryConfig, history, logger, { entries = MERGES } = {}) {
     super(github, targetBranch, repositoryConfig, logger);
+    if (entries !== MERGES && entries !== COMMITS) {
+      throw new Error(`${FIRST_PARENT}: entries takes ${MERGES} or ${COMMITS}, not ${JSON.stringify(entries)}`);
+    }
+    this.entries = entries;
     this.history = history;
     this.rank = typeRanker(sharedChangelogSections(repositoryConfig));
     const { headers, titles } = parsedHeaders(history.messageOf);
@@ -35,12 +45,14 @@ export class FirstParentPlugin extends ManifestPlugin {
   // A merge whose title release-please lists nothing for is handed to it as
   // that title, which it lists with the merge's files in each path the merge
   // reaches; and each path lists its own branch commits that release-please
-  // did not (unlisted).
+  // did not (unlisted). With entries commits, those then stand for their
+  // merges (branchEntries).
   async preconfigure(strategiesByPath, commitsByPath) {
     this.pathsOf = new Map();
     for (const [path, commits] of Object.entries(commitsByPath)) {
       const titled = commits.map(commit => (this.titleOf.has(commit.sha) ? { ...commit, message: this.titleOf.get(commit.sha) } : commit));
-      const read = [...titled, ...this.unlisted(titled, path)];
+      const all = [...titled, ...this.unlisted(titled, path)];
+      const read = this.entries === COMMITS ? this.branchEntries(all) : all;
       commitsByPath[path] = read;
       const key = listKey(parseConventionalCommits(read, quiet));
       this.pathsOf.set(key, [...(this.pathsOf.get(key) ?? []), path]);
@@ -57,6 +69,10 @@ export class FirstParentPlugin extends ManifestPlugin {
       this.warnOnce(`${FIRST_PARENT}: no release path has these commits; each merge counts at least as its subject`);
     }
     const all = this.sinceStart(commits, paths ?? []);
+    if (this.entries === COMMITS) {
+      warnUnreadable(all, this.history, this.branches, message => this.warnOnce(message));
+      return escapeNotes(all);
+    }
     const kept = firstParentCommits(all, this.history, {
       headerOf: this.headerOf,
       rank: this.rank,
@@ -87,6 +103,34 @@ export class FirstParentPlugin extends ManifestPlugin {
       }
     }
     return read;
+  }
+
+  // branchEntries returns one path's commits, as release-please lists them,
+  // with the branch commits a merge brought in standing for it. A merge stays
+  // where none of them gives an entry, so its change is listed rather than
+  // lost, and where its own pull request sets an override, which stands for
+  // the whole change.
+  branchEntries(commits) {
+    const { mergeOf, branchCommits = new Map(), revertedWithin = new Set() } = this.history;
+    const listed = new Set(commits.map(commit => commit.sha));
+    const overridden = new Set(commits.filter(commit => overridingMerge(commit) === commit.sha).map(commit => commit.sha));
+    const stoodFor = new Set();
+    const kept = commits.filter(commit => {
+      const merge = mergeOf.get(commit.sha);
+      if (merge === undefined) return true;
+      // A merge not listed here has no net change in the path.
+      if (!listed.has(merge) || overridden.has(merge)) return false;
+      if (revertedWithin.has(commit.sha)) return false;
+      // The override of a pull request stacked on the branch is listed once,
+      // as that pull request's own merge.
+      const stacked = overridingMerge(commit);
+      if (stacked !== undefined && stacked !== commit.sha && listed.has(stacked)) return false;
+      // Any other merge made on the branch brought commits listed themselves.
+      if (stacked === undefined && !branchCommits.has(commit.sha)) return false;
+      if (stacked !== undefined || this.branches.get(merge).conventional.has(commit.sha)) stoodFor.add(merge);
+      return true;
+    });
+    return kept.filter(commit => !stoodFor.has(commit.sha));
   }
 
   // sinceStart drops the commits from before paths' changes were their own. A
@@ -280,18 +324,19 @@ const isConventional = entry => /^[a-z]+$/.test(entry.type);
 const listKey = commits => commits.filter(commit => commit.sha !== '').map(commit => commit.sha).join(' ');
 
 // branchSummaries maps each merge to its non-merge branch commits, reverted
-// ones aside: their shas, the types release-please's parser gives them,
-// whether one breaks, and what release-please loses of each it cannot read
-// whole.
+// ones aside: their shas, which of them are conventional commits, the types
+// release-please's parser gives them, whether one breaks, and what
+// release-please loses of each it cannot read whole.
 function branchSummaries({ mergeOf, branchCommits = new Map(), revertedWithin = new Set() }) {
   const summaries = new Map();
   for (const [sha, { message }] of branchCommits) {
     const merge = mergeOf.get(sha);
-    if (!summaries.has(merge)) summaries.set(merge, { shas: [], types: [], breaking: false, unreadable: [] });
+    if (!summaries.has(merge)) summaries.set(merge, { shas: [], conventional: new Set(), types: [], breaking: false, unreadable: [] });
     const summary = summaries.get(merge);
     summary.shas.push(sha);
     if (revertedWithin.has(sha)) continue;
     for (const entry of parseConventionalCommits([{ sha, message, files: [] }], quiet).filter(isConventional)) {
+      summary.conventional.add(sha);
       summary.types.push(entry.type);
       summary.breaking ||= entry.breaking;
     }
@@ -315,5 +360,5 @@ function touchingByPath({ branchCommits = new Map() }, repositoryConfig) {
 
 export function registerFirstParent(history) {
   registerPlugin(FIRST_PARENT, options =>
-    new FirstParentPlugin(options.github, options.targetBranch, options.repositoryConfig, history, options.logger));
+    new FirstParentPlugin(options.github, options.targetBranch, options.repositoryConfig, history, options.logger, { entries: options.entries }));
 }
