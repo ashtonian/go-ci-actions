@@ -280,9 +280,9 @@ function landedBatch(subject, branch) {
 
 // runPaths drives the plugin as release-please's manifest does: preconfigure
 // with every path's commits, then processCommits with each path's own parse.
-async function runPaths(history, commitsByPath, repositoryConfig) {
+async function runPaths(history, commitsByPath, repositoryConfig, { logger = quiet, ...options } = {}) {
   const config = repositoryConfig ?? Object.fromEntries(Object.keys(commitsByPath).map(path => [path, {}]));
-  const built = new FirstParentPlugin(github, 'main', config, history, quiet);
+  const built = new FirstParentPlugin(github, 'main', config, history, logger, options);
   await built.preconfigure({}, commitsByPath, {});
   const kept = {};
   for (const [path, raw] of Object.entries(commitsByPath)) kept[path] = built.processCommits(parseConventionalCommits(raw, quiet));
@@ -437,6 +437,142 @@ test('paths listing the same merge each count the branch commits that touch them
       assert.deepEqual([header.type, header.breaking, header.notes.map(n => n.text)], want, `${tc.name}: ${path}`);
     }
   }
+});
+
+// entries: commits lists what each pull request's commits say, for a
+// repository that batches unrelated changes in one pull request.
+const byCommit = { entries: 'commits' };
+const headers = commits => commits.map(commit => commit.message);
+
+test('entries set in the config reaches the plugin, and any other value is refused', () => {
+  const history = { mergeOf: new Map(), messageOf: new Map() };
+  registerFirstParent(history);
+  const build = type => buildPlugin({ type, github, targetBranch: 'main', repositoryConfig: { quarry: {} }, manifestPath: '.release-please-manifest.json' });
+
+  assert.equal(build({ type: FIRST_PARENT, entries: 'commits' }).entries, 'commits');
+  assert.equal(build({ type: FIRST_PARENT }).entries, 'merges');
+  assert.equal(build(FIRST_PARENT).entries, 'merges');
+  assert.throws(() => build({ type: FIRST_PARENT, entries: 'commit' }), /entries takes merges or commits, not "commit"/);
+});
+
+for (const [name, subject] of [
+  ['a conventional subject', 'fix: lock and cache fixes (#12)'],
+  ["GitHub's default merge message", 'Merge pull request #12 from o/fixes\n\nfix: lock and cache fixes'],
+  ["a breaking title under GitHub's subject", 'Merge pull request #12 from o/fixes\n\nfix!: lock and cache fixes'],
+]) {
+  test(`by commit, each path lists the branch commits that touch it and not the merge: ${name}`, async () => {
+    const branch = [
+      ['b1', 'fix(lock): release on close', ['lock/lock.go']],
+      ['b2', 'fix(cache)!: refuse a zero size', ['cache/cache.go']],
+      ['b3', 'docs(retry): fix a link', ['retry/README.md']],
+    ];
+
+    const kept = await runPaths(landedBatch(subject, branch), {
+      lock: raw(subject, branch, ['b1']),
+      cache: raw(subject, branch, ['b2']),
+      retry: raw(subject, branch, ['b3']),
+    }, undefined, byCommit);
+
+    assert.deepEqual(headers(kept.lock), ['fix(lock): release on close']);
+    assert.deepEqual(kept.cache.map(c => [c.sha, c.breaking]), [['b2', true]]);
+    assert.doesNotMatch(await notes(kept.retry), /###/, 'no section, so release-please cuts no release');
+  });
+}
+
+test("by commit, a branch commit older than the path's last release is listed", async () => {
+  const subject = 'chore: tidy the tree (#13)';
+  const branch = [
+    ['b1', 'fix(lock): name the key in an error', ['lock/lock.go']],
+    ['b2', 'docs(lock): say what a lease is', ['lock/README.md']],
+  ];
+
+  const kept = await runPaths(landedBatch(subject, branch), { lock: raw(subject, branch, []) }, undefined, byCommit);
+
+  assert.deepEqual(headers(kept.lock), ['fix(lock): name the key in an error', 'docs(lock): say what a lease is']);
+});
+
+test('by commit, a merge stands for a path where no branch commit is conventional, and the unreadable one is named', async () => {
+  const warnings = [];
+  const subject = 'fix(lock): release on close (#14)';
+  const branch = [['b1', 'wip', ['lock/lock.go']], ['b2', 'test(cache): cover eviction', ['cache/cache_test.go']]];
+
+  const kept = await runPaths(landedBatch(subject, branch), {
+    lock: raw(subject, branch, ['b1']),
+    cache: raw(subject, branch, ['b2']),
+  }, undefined, { ...byCommit, logger: { ...quiet, warn: message => warnings.push(message) } });
+
+  assert.deepEqual(headers(kept.lock), [subject]);
+  assert.deepEqual(headers(kept.cache), ['test(cache): cover eviction']);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /its branch commit b1 \(wip\)/);
+});
+
+test('by commit, a change the branch took back is not listed', async () => {
+  const subject = 'fix: batch (#15)';
+  const branch = [
+    ['b1', 'feat(lock): add Extend', ['lock/lock.go']],
+    ['b2', 'revert: feat(lock): add Extend', ['lock/lock.go']],
+    ['b3', 'fix(lock): release on close', ['lock/lock.go']],
+    ['b4', 'feat(cache): add Peek', ['cache/cache.go']],
+  ];
+  const history = { ...landedBatch(subject, branch), revertedWithin: new Set(['b1', 'b2']) };
+  // The branch undid b4 by hand, so the merge has no change in cache.
+  const cache = raw(subject, branch, ['b4']).filter(commit => commit.sha !== 'm1');
+
+  const kept = await runPaths(history, { lock: raw(subject, branch, ['b1', 'b2', 'b3']), cache }, undefined, byCommit);
+
+  assert.deepEqual(headers(kept.lock), ['fix(lock): release on close']);
+  assert.deepEqual(kept.cache, []);
+});
+
+test('by commit, a merge made on the branch is not listed beside its commits', async () => {
+  const subject = 'fix: batch (#16)';
+  const stacked = 'Merge pull request #15 from o/stacked\n\nfix(lock): stacked';
+  const branch = [['b1', 'fix(lock): release on close', ['lock/lock.go']]];
+  const history = landedBatch(subject, branch);
+  history.mergeOf.set('s1', 'm1');
+
+  const kept = await runPaths(history, {
+    lock: [...raw(subject, branch, ['b1']), { sha: 's1', message: stacked, files: ['lock/lock.go'] }],
+  }, undefined, byCommit);
+
+  assert.deepEqual(headers(kept.lock), ['fix(lock): release on close']);
+});
+
+const override = (merge, text) => ({ mergeCommitOid: merge, body: `BEGIN_COMMIT_OVERRIDE\n${text}\nEND_COMMIT_OVERRIDE` });
+
+test("by commit, a merge's own override stands for the whole pull request", async () => {
+  const subject = 'fix: batch (#17)';
+  const branch = [['b1', 'fix(lock): release on close', ['lock/lock.go']], ['b0', 'feat(lock): older', ['lock/lock.go']]];
+  const pullRequest = override('m1', 'fix(lock): what the author wrote');
+  const listed = raw(subject, branch, ['b1']).map(commit => ({ ...commit, pullRequest }));
+
+  const kept = await runPaths(landedBatch(subject, branch), { lock: listed }, undefined, byCommit);
+
+  assert.deepEqual(kept.lock.map(c => [c.sha, c.message]), [['m1', 'fix(lock): what the author wrote']]);
+});
+
+test("by commit, a stacked pull request's override is listed once, with the rest of the branch", async () => {
+  const subject = 'fix: batch (#18)';
+  const branch = [
+    ['b1', 'fix(lock): release on close', ['lock/lock.go']],
+    ['b2', 'fix(lock): stacked, first', ['lock/lock.go']],
+    ['b3', 'fix(lock): stacked, second', ['lock/lock.go']],
+  ];
+  const history = landedBatch(subject, branch);
+  history.mergeOf.set('s1', 'm1');
+  const pullRequest = override('s1', 'feat(lock): what the stacked one says');
+  const [merge, b1, b2, b3] = raw(subject, branch, ['b1', 'b2', 'b3']);
+  const s1 = { sha: 's1', message: 'Merge pull request #17 from o/stacked', files: ['lock/lock.go'], pullRequest };
+
+  const kept = await runPaths(history, {
+    lock: [merge, b1, s1, { ...b2, pullRequest }, { ...b3, pullRequest }],
+  }, undefined, byCommit);
+
+  assert.deepEqual(kept.lock.map(c => [c.sha, c.message]), [
+    ['b1', 'fix(lock): release on close'],
+    ['s1', 'feat(lock): what the stacked one says'],
+  ]);
 });
 
 test('without preconfigure, each merge counts at least as its subject, with a warning', () => {

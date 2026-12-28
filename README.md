@@ -1245,8 +1245,8 @@ Replace the secret to change the patterns
 ## Release Please
 
 `ashtonian/go-ci-actions/release-please@FULL_COMMIT_SHA` runs release-please
-for a Go monorepo with release notes read from the first-parent history, linked
-module versions (a root module tagged `v<version>` among them) whose pins in
+for a Go monorepo with release notes read from the first-parent history, one
+entry per pull request or per commit, linked module versions (a root module tagged `v<version>` among them) whose pins in
 go.mod, go.work and Go constants move together,
 and the go.work.sum lines a release needs written into the release PR. The
 same action runs the checks around a release: the pull request's commit

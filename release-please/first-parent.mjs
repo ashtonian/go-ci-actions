@@ -310,7 +310,7 @@ export function firstParentCommits(commits, history, { headerOf, rank = typeRank
 // read of one of its branch commits (a branch summary's unreadable), unless
 // the merge's own pull request sets an override, which release-please reads
 // in place of each of its commits.
-function warnUnreadable(commits, history, branches, warn) {
+export function warnUnreadable(commits, history, branches, warn) {
   const overridden = new Map();
   for (const commit of commits) {
     const merge = history.mergeOf.get(commit.sha) ?? commit.sha;
@@ -336,6 +336,13 @@ function ownOverride(commit, merge) {
   const pr = commit.pullRequest;
   if (pr === undefined || pr.mergeCommitOid !== merge) return false;
   return commitOverride(pr.body) !== '';
+}
+
+// overridingMerge returns the merge of the pull request whose override
+// release-please reads in place of commit's message, or undefined.
+export function overridingMerge(commit) {
+  const merge = commit.pullRequest?.mergeCommitOid;
+  return merge !== undefined && ownOverride(commit, merge) ? merge : undefined;
 }
 
 const isBreaking = note => note.title === BREAKING;

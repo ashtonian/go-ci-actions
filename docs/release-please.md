@@ -21,7 +21,9 @@ What it adds to release-please:
   The `first-parent` plugin keeps the merge: release notes and version bumps
   come from main's first-parent history, one entry per pull request, with what
   its branch commits call for folded in ([First-parent release
-  notes](#first-parent-release-notes)).
+  notes](#first-parent-release-notes)). A repository that batches unrelated
+  changes in one pull request lists the branch commits instead ([Entries by
+  commit](#entries-by-commit)).
 - **Linked Go module versions** that read first-parent's commits ([Linked
   versions](#linked-versions)).
 - **`go.work.sum` in the release PR.** The `go-work-sum` plugin writes the
@@ -329,6 +331,37 @@ the breaking notes of the commits that touch it. Such a commit's pull request
 description is not read, so a stacked pull request's `BEGIN_COMMIT_OVERRIDE`
 does not replace it.
 
+### Entries by commit
+
+One entry per pull request suits a pull request that makes one change. Where one
+batches several, its title says little in any one module's changelog. Set
+`entries` on the plugin to list the branch commits instead:
+
+```json
+"plugins": [{"type": "first-parent", "entries": "commits"}, "go-work-sum"]
+```
+
+| `entries` | A merged pull request is listed as |
+|---|---|
+| `"merges"` (default) | its merge, with what its branch commits call for folded in |
+| `"commits"` | each of its branch commits, in the paths whose files that commit changes |
+
+With `"commits"`, each commit's own type decides the version, and the pull
+request's title counts for nothing, so it needs no conventional form. In both
+modes a branch commit older than a path's last release is read from git and
+counts toward the next one. Four rules cover the rest:
+
+- **The merge is listed after all** in a path where none of its branch commits
+  is a conventional commit, so that a change is listed under the title rather
+  than lost. The job warns, naming each commit release-please cannot read.
+- **A pull request's own `BEGIN_COMMIT_OVERRIDE`** still stands for all of it, in
+  every path the merge changes. The override of a pull request stacked on the
+  branch is listed once, beside the branch's other commits.
+- **A change the branch took back is not listed**: a commit and its revert, or a
+  commit in a path where the merge changes nothing.
+- **Other merges made on the branch**, such as main merged into it, are not
+  listed. The commits they bring are.
+
 ### What release-please cannot read
 
 release-please drops a commit its parser cannot read, and with it the commit's
@@ -397,6 +430,10 @@ that breaks the rules below, and its summary links them as the version that ran
 has them: at the ref the workflow pins, which the runner's download directory
 (`_actions/<owner>/<repo>/<ref>`) names, or at `main` from a checkout of this
 repository.
+
+The rules are for the plugin's default, one entry per merge. With
+[`entries: "commits"`](#entries-by-commit) the merge's subject and message are
+free, and rules 2 to 6 hold.
 
 1. **Land each pull request as a merge commit**, main its first parent, with a
    conventional subject that summarizes the whole change, `!` included when
@@ -1175,7 +1212,9 @@ of the following, naming each finding in an error annotation titled
 
 - **`plugins` names `first-parent` and `go-work-sum`.** The runner adds a
   missing one anyway, but the names keep `release-please-action`, which cannot
-  load them, from releasing from the same file.
+  load them, from releasing from the same file. `first-parent` can also be an
+  object that sets `entries` ([Entries by commit](#entries-by-commit)); any
+  value but `merges` and `commits` fails the run.
 - **`always-update: true`**, so every run of the release PR workflow rebuilds
   the release PR on main's head and its `go.work.sum` lines stay right
   ([go.work.sum](#goworksum)).
@@ -1990,8 +2029,11 @@ check on the current branch, with a pull request's description.
   read whole (`unreadable`, each `{sha, subject, problems}`), which it passes to
   `warn`. `revertsWithin(messageOf, groupOf)` returns the commits a revert among
   them undid, with the reverts. `commitOverride(body)` returns a pull request
-  description's override as release-please reads it, or `''`. None of them
-  imports release-please.
+  description's override as release-please reads it, or `''`, and
+  `overridingMerge(commit)` the merge of the pull request whose override
+  release-please reads in place of a commit. `warnUnreadable` warns of what
+  release-please cannot read of a merge's branch commits. None of them imports
+  release-please.
 - `commit-messages.mjs`: `entries(message)`, the texts release-please parses one
   by one, each `{text, nested}`; `messageProblems(message)`, what release-please
   loses or refuses of a message, each a phrase to follow `<the message>: `;
@@ -2009,14 +2051,15 @@ check on the current branch, with a pull request's description.
   branch commit's with release-please's parser, records what `messageProblems`
   finds in each branch commit, maps branch commits to the paths their files
   reach, adds to each path's commits in `preconfigure` the branch commits
-  release-please cut at that path's last release, identifies each
+  release-please cut at that path's last release, lists the branch commits in
+  their merges' place with `entries: 'commits'`, identifies each
   `processCommits` call's path from `preconfigure`, refuses differing
   `changelog-sections` and logs each warning once a run;
   `FirstParentLinkedVersions`, the `linked-versions` plugin over first-parent's
   commits, its members named by `linkedComponent(strategy, config)`, which
   gives a package tagged without its component the `component` its config
   sets; `registerFirstParent(history)`, which makes the config's
-  `"first-parent"` build it; and `runnerPlugins(plugins, build, warn)`, which
+  `"first-parent"` build it with the config's `entries`; and `runnerPlugins(plugins, build, warn)`, which
   orders the config's plugins as the runner runs them, building with
   `build[type]()` and reporting with `warn(type)` a plugin the config does not
   name.
@@ -3089,9 +3132,9 @@ titled `Release notes`, naming a commit (short sha and subject) or
 - `file-versions.mjs`: `fileVersions`: a file's versions along a list of
   commits, for the config's history and the manifest's.
 - `first-parent.mjs`: `fetchBranchHead`, `readHistory`, `typeRanker`,
-  `firstParentCommits`, `revertsWithin`, `commitOverride`: which commits count,
-  the type, notes and references a merge takes over, and the warning about a
-  branch commit release-please cannot read.
+  `firstParentCommits`, `revertsWithin`, `commitOverride`, `overridingMerge`,
+  `warnUnreadable`: which commits count, the type, notes and references a merge
+  takes over, and the warning about a branch commit release-please cannot read.
 - `go-work-sum.mjs`: `GoWorkSumPlugin`, `GoWorkSum`, `registerGoWorkSum`: the
   `go.work.sum` lines a release PR carries.
 - `release-body.mjs`: `installReleaseBody`, `parseReleaseBody`,
