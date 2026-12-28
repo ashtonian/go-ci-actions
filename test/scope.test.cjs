@@ -722,6 +722,7 @@ test('packaged action selects a binary job only when the binary\'s build closure
     [{'pkg/foo/extra_test.go': null}, ['test'], 'a removed test file'],
     // So is a file a build constraint excludes, which the build read until the change added the constraint.
     [{'pkg/foo/extra.go': '//go:build never\n\npackage foo\n'}, ['test', 'compliance'], 'a source file the change excludes from the build'],
+    [{'cmd/app/default.pgo': 'profile\n'}, ['test', 'compliance'], 'the profile the binary builds with'],
   ];
   for (const [change, expected, name] of cases) {
     const repo = repository(t, files, change);

@@ -469,14 +469,19 @@ changed".
   relative to `go-directory`) instead of `go`. It runs when a file the
   binaries' build reads changed: the Go, cgo, C, C++, Objective-C, Fortran,
   assembly, SWIG and `.syso` sources and the embedded files of every package
-  in their `go list -deps` closure that lives in the checkout, their modules'
+  in their `go list -deps` closure that lives in the checkout, the
+  `default.pgo` beside each main package (the profile `-pgo=auto` builds
+  with, added, changed or removed), their modules'
   go.mod and go.sum, and go.work. A source file beside such a package's
   sources counts whether or not the build reads it now, so one that was
   removed, or that a build constraint the change added excludes, still
   selects the job. A removed file counts too when one of the package's embed
   patterns covered it. A change to a test file or testdata does not select it;
-  its own harness goes in its `paths`. Every changed file counts,
-  `go-ignore`d ones
+  its own harness goes in its `paths`. So does a file a C, cgo or assembly
+  source includes that `go list` names in no field: one of another extension
+  (`#include "table.inc"`) or outside the package's directory. `go build`
+  does not rebuild for a change to such a file either. Every changed file
+  counts, `go-ignore`d ones
   too, since a binary can embed a document. A full Go scope (a manifest, an
   unowned file, `go list` failing) or a closure that does not load selects it.
   Its selection is `"all"`: it checks the binaries whole. A job names `go` or
@@ -1353,7 +1358,7 @@ cancelled or skipped, a rerun that passed, and an undefined ID). The affected-pa
 and through external tests, testdata, files embedded by one package or two
 from any directory, removed files matched against embed patterns (the
 pattern table is also put to Go's own `path.Match`), a binary's
-removed sources and embeds, build tags, packages
+removed sources and embeds and its profile, build tags, packages
 that fail to load, and every case that affects every package. They need Go on
 PATH, so the smoke job runs them after setup; outside Actions they skip without
 Go.

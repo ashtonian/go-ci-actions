@@ -366,6 +366,9 @@ test('a binary\'s closure holds its non-test sources, embeds and manifests, not 
     assert.ok(!has(file), file + ' is not built into app');
   }
   assert.ok(closure(['example.com/lib/assets']).files.has(path.join(root, 'lib/assets/static/page.html')), 'embedded files are');
+  // -pgo=auto builds a main package, and all it imports, with the profile beside it.
+  assert.ok(has('app/default.pgo'), 'the main package\'s profile, there or not');
+  assert.ok(!has('lib/sub/default.pgo'), 'a profile beside an imported package is no input');
   assert.equal(app.broken, '');
 });
 
