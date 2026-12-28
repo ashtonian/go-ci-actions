@@ -375,7 +375,12 @@ async function runScope(t, repo, {event, payload, inputs = {}, routes = {}}) {
   const stdout = await new Promise((resolve, reject) => execFile(process.execPath, [path.join(__dirname, '../scope/index.cjs')],
     {cwd: repo.workspace, env: childEnv, encoding: 'utf8'},
     (error, out, stderr) => (error ? reject(new Error(stderr || error.message)) : resolve(out))));
-  return {stdout, requests, outputs: readCommandFile(outputFile)};
+  const outputs = readCommandFile(outputFile);
+  // Whatever the run decided, outputs-file holds every other output as the step wrote it.
+  const {'outputs-file': outputsFile, ...others} = outputs;
+  assert.deepEqual(JSON.parse(fs.readFileSync(outputsFile, 'utf8')), others);
+  assert.ok(others.jobs.startsWith('['), 'the outputs include jobs');
+  return {stdout, requests, outputs};
 }
 
 test('packaged action scopes a pull request merge, fetching its base', async t => {

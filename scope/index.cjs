@@ -148,6 +148,16 @@ function writeFiles(env, files) {
   fs.writeFileSync(filesPath, files.map(file => file + '\n').join(''));
   return filesPath;
 }
+// Every output as one JSON document in a file, for a later step of the job
+// that needs them all (acceptance verify). A step input travels in one
+// environment string, which Linux caps at 128 KiB: the selections of a large
+// workspace do not fit, and a file has no such limit.
+function writeOutputs(env, outputs) {
+  const dir = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), 'go-ci-scope-'));
+  const outputsPath = path.join(dir, 'outputs.json');
+  fs.writeFileSync(outputsPath, JSON.stringify(outputs));
+  return outputsPath;
+}
 // A pull request's run checks GitHub's merge of the head into the base as it
 // stood when the run was created. When another merge landed first, that base
 // is an older trunk commit than the push's parent: the newest one on the
@@ -330,23 +340,27 @@ async function main() {
     if (testedReason) console.log('::notice::No tested merge: ' + testedReason);
   }
   const reason = decision.reason + (selection.shared ? '; the shared input ' + selection.shared + ' changed' : '');
-  output('full', String(decision.full || Boolean(selection.shared)));
-  output('jobs', JSON.stringify(selection.jobs));
-  output('wide-jobs', JSON.stringify(selection.wide));
-  output('selections', JSON.stringify(measured.selections));
-  output('parent-selections', parentSelections);
-  output('parent-files', parentFilesPath);
-  output('tested', tested);
-  output('tested-selections', testedSelections);
-  output('tested-parent-selections', testedParentSelections);
-  output('tested-files', testedFilesPath);
-  output('tested-parent-files', testedParentFilesPath);
-  output('base', decision.full ? '' : decision.base);
-  output('files', filesPath);
-  output('reason', reason);
-  output('go-packages', JSON.stringify(goPackages));
-  output('go-args', goArgs);
-  output('go-reason', goResult ? goResult.reason : '');
+  const outputs = {
+    full: String(decision.full || Boolean(selection.shared)),
+    jobs: JSON.stringify(selection.jobs),
+    'wide-jobs': JSON.stringify(selection.wide),
+    selections: JSON.stringify(measured.selections),
+    'parent-selections': parentSelections,
+    'parent-files': parentFilesPath,
+    tested,
+    'tested-selections': testedSelections,
+    'tested-parent-selections': testedParentSelections,
+    'tested-files': testedFilesPath,
+    'tested-parent-files': testedParentFilesPath,
+    base: decision.full ? '' : decision.base,
+    files: filesPath,
+    reason,
+    'go-packages': JSON.stringify(goPackages),
+    'go-args': goArgs,
+    'go-reason': goResult ? goResult.reason : ''
+  };
+  for (const [name, value] of Object.entries(outputs)) output(name, value);
+  output('outputs-file', writeOutputs(env, outputs));
   console.log('Scope: ' + reason);
   if (!decision.full) console.log(files.length + ' changed file(s)' + (files.length ? ':\n  ' + files.slice(0, 200).join('\n  ') : ''));
   for (const job of config.jobs) {

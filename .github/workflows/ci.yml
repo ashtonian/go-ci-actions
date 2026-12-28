@@ -59,10 +59,7 @@ jobs:
         uses: ./acceptance
         with:
           mode: verify
-          required: ${{ steps.scope.outputs.jobs }}
-          base: ${{ steps.scope.outputs.base }}
-          selections: ${{ steps.scope.outputs.selections }}
-          parent-selections: ${{ steps.scope.outputs.parent-selections }}
+          scope: ${{ steps.scope.outputs.outputs-file }}
           variables: ${{ toJSON(vars) }}
   smoke:
     needs: scope

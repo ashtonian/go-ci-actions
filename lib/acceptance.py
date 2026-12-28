@@ -40,6 +40,7 @@ RECEIPT_VERSION = 2
 RECEIPT_FILE = "acceptance.json"
 MAX_RECEIPT = 128 * 1024
 MAX_API_DOCUMENT = 4 * 1024 * 1024
+MAX_SCOPE_DOCUMENT = 64 * 1024 * 1024
 API_TIMEOUT = 10
 LOOKUP_DEADLINE = 100
 RECEIPT_RETENTION_DAYS = 7
@@ -186,13 +187,59 @@ def build_receipt(env):
             "source": source, "variables": variables_digest()}
 
 
+# The verify inputs the scope action measures, by the scope output that carries each.
+SCOPE_OUTPUTS = {"required": "jobs", "base": "base", "selections": "selections", "parent-selections": "parent-selections",
+                 "tested": "tested", "tested-selections": "tested-selections",
+                 "tested-parent-selections": "tested-parent-selections"}
+# Those that are one measurement: the commit it was taken from and what each
+# job checks against it. A caller's own value for one, compared with the
+# scope's for another, would reuse a job on evidence neither measured.
+MEASURED = tuple(name for name in SCOPE_OUTPUTS if name != "required")
+
+
+def scope_outputs():
+    """The scope action's outputs, from the file its outputs-file output names (the scope input), or {} without it.
+
+    The file supplies the whole measurement, so no MEASURED input may be set beside it.
+    """
+    name = artifact.input_value("scope").strip()
+    if not name:
+        return {}
+    path = Path(name)
+    try:
+        if path.stat().st_size > MAX_SCOPE_DOCUMENT:
+            raise ValueError("oversized")
+        outputs = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"scope must be the outputs-file output of this job's scope step ({error})") from error
+    if (not isinstance(outputs, dict) or not all(isinstance(value, str) for value in outputs.values())
+            or not outputs.get("jobs", "").strip()):
+        raise ValueError("scope must be the outputs-file output of this job's scope step: the file is not its outputs")
+    beside = [name for name in MEASURED if artifact.input_value(name).strip()]
+    if beside:
+        raise ValueError(f"scope supplies {', '.join(MEASURED)}, so {', '.join(beside)} cannot be set beside it: "
+                         "a workflow that derives any of them passes them all and leaves scope unset")
+    return outputs
+
+
+def scope_input(name):
+    """A verify input the scope action measures: the scope input's value for it, or the input of that name.
+
+    required alone may be set beside scope, and then takes the place of its jobs.
+    """
+    raw = artifact.input_value(name).strip()
+    if raw:
+        return raw
+    return scope_outputs().get(SCOPE_OUTPUTS[name], "").strip()
+
+
 def required_jobs():
     """The jobs a push requires, or None for every job the receipt names.
 
     A JSON array (a scope action's output) or one job name per line. An empty
     array is a push whose scope selected nothing.
     """
-    raw = artifact.input_value("required").strip()
+    raw = scope_input("required")
     if not raw:
         return None
     names = json.loads(raw) if raw.startswith("[") else [line.strip() for line in raw.splitlines() if line.strip()]
@@ -207,7 +254,7 @@ def job_selections(name):
     A JSON object of job ID to "all" or a list of items (import paths, or
     whatever unit a job narrows its work to).
     """
-    raw = artifact.input_value(name).strip()
+    raw = scope_input(name)
     if not raw:
         return None
     selections = json.loads(raw)
@@ -374,7 +421,7 @@ def green_run(api, workflow, sha, branch, repository, run_id, jobs=None):
 
 def scope_base():
     """The commit the push's required jobs were measured from (the scope's base), or None."""
-    raw = artifact.input_value("base").strip()
+    raw = scope_input("base")
     if raw and not SHA.fullmatch(raw):
         raise ValueError("base must be a full commit SHA: the scope action's base output")
     return raw or None
@@ -386,7 +433,7 @@ def tested_merge():
     The scope's tested output: the run, the trunk commit it merged the head
     into, and that merge's tree.
     """
-    raw = artifact.input_value("tested").strip()
+    raw = scope_input("tested")
     if not raw:
         return None
     tested = json.loads(raw)
@@ -488,6 +535,7 @@ def job_results(jobs, patterns):
 def verify(env, api=None, receipts=fetch_receipt, now=time.time):
     """A Verdict. Anything short of GitHub's evidence that the pull request checked this merge runs the push's checks."""
     # An invalid input is a workflow error, not missing evidence: it fails the step.
+    scope_outputs()
     required = required_jobs()
     base = scope_base()
     selections = job_selections("selections")

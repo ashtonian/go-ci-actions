@@ -10,6 +10,9 @@ inputs:
   results:
     description: "record: the needs context of the validation jobs, toJSON(needs). record refuses unless each succeeded or was skipped."
     default: ""
+  scope:
+    description: "verify: the outputs-file output of this job's scope step, the path of a file holding its outputs. It supplies required (the jobs output), base, selections, parent-selections, tested, tested-selections and tested-parent-selections. required may be set beside it and then takes the place of its jobs; any other of them set beside it fails the step, since they are one measurement."
+    default: ""
   required:
     description: "verify: the jobs this push would run, as a JSON array (a scope output) or one per line; each is reused only when it passed in the pull request run. Empty requires every job of that run to have passed."
     default: ""
@@ -80,6 +83,7 @@ runs:
       env:
         INPUT_MODE: ${{ inputs.mode }}
         INPUT_RESULTS: ${{ inputs.results }}
+        INPUT_SCOPE: ${{ inputs.scope }}
         INPUT_REQUIRED: ${{ inputs.required }}
         INPUT_BASE: ${{ inputs.base }}
         INPUT_SELECTIONS: ${{ inputs.selections }}

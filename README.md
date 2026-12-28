@@ -539,13 +539,7 @@ jobs:
         uses: ashtonian/go-ci-actions/acceptance@FULL_COMMIT_SHA
         with:
           mode: verify
-          required: ${{ steps.scope.outputs.jobs }}
-          base: ${{ steps.scope.outputs.base }}
-          selections: ${{ steps.scope.outputs.selections }}
-          parent-selections: ${{ steps.scope.outputs.parent-selections }}
-          tested: ${{ steps.scope.outputs.tested }}
-          tested-selections: ${{ steps.scope.outputs.tested-selections }}
-          tested-parent-selections: ${{ steps.scope.outputs.tested-parent-selections }}
+          scope: ${{ steps.scope.outputs.outputs-file }}
           variables: ${{ toJSON(vars) }}
   test:
     needs: scope
@@ -585,8 +579,7 @@ Outputs: `full` (`true` when every job and package is in scope), `jobs` (JSON
 array of the selected job IDs, in `jobs` order), `wide-jobs` (the selected
 jobs that check every package), `selections` (JSON object of each selected
 job to what it checks: the affected Go packages its patterns match, as import
-paths, or `"all"` for a job that checks everything or has no Go patterns;
-pass it to acceptance verify), `parent-selections` and `parent-files` (on a
+paths, or `"all"` for a job that checks everything or has no Go patterns), `parent-selections` and `parent-files` (on a
 push of a merge commit, the same measured from the merge's first parent, as
 the pull request's run measured them; empty otherwise or when that
 measurement fails), `tested`, `tested-selections`, `tested-parent-selections`,
@@ -601,7 +594,9 @@ per line; empty for a full run), `reason`,
 the package directories to check relative to the module, `"./..."` for all;
 modules with nothing affected are absent), `go-args` (the affected packages'
 import paths, space-separated, or each module's `path/...` when every package
-is in scope) and `go-reason`. `go-args` runs from `go-directory` as one `go
+is in scope), `go-reason` and `outputs-file` (the path of a JSON file holding
+every other output by name, for acceptance verify's `scope` input in the same
+job). `go-args` runs from `go-directory` as one `go
 test` across a workspace's modules. Both forms name packages, which puts `go
 test` in package list mode: it caches test results, so with the remote cache
 an affected package whose test inputs did not change replays from cache
@@ -701,7 +696,7 @@ the staging push's run checked.
      passed left nothing of the commit unchecked.
 
   `required` and `selections` are the push's own scope (the scope action's
-  `jobs` and `selections` outputs). Reuse is per job: `remaining` lists the
+  `jobs` and `selections` outputs, which `scope` supplies). Reuse is per job: `remaining` lists the
   required jobs the push still runs (a job the pull request skipped, such as a
   heavy suite it runs only with `full-ci`, failed, or checked less), so the
   rest are skipped even when some must run; `reused` is true when none
@@ -775,22 +770,34 @@ costs the run lookup, one `git/commits` read per trunk commit back to the
 run's (at most 100, within 60 seconds), one compare and three single-commit
 fetches, on pushes of merges only.
 
-**Compute `required`, `selections` and `parent-selections` with the scope
-action and pass its `base`.** On a push of a merge, the scope action measures
+**Pass the scope action's `outputs-file` as `scope`.** That one input gives
+verify `required` (the scope's `jobs`), `base`, `selections`,
+`parent-selections` and the three `tested` values. It is a file because an
+input travels in one environment string, which Linux caps at 128 KiB, and the
+selections of a workspace with hundreds of packages outgrow that; the file is
+written to the runner's temporary directory, so verify runs in the scope
+step's job. On a push of a merge, the scope action measures
 the change twice over the same checkout: from `base` (`selections`, `files`)
 and from the merge's first parent, as the pull request's run did
 (`parent-selections`, `parent-files`), and, when another merge landed first,
 from the tree the run checked and the commit it merged into (`tested-*`),
-loading the Go package graph once. Pass `tested`, `tested-selections` and
-`tested-parent-selections` to verify as well. A
+loading the Go package graph once. A
 job that narrows its work some other way (a step that runs only some checks,
 a render of only the affected apps) derives `selections` from `files`,
 `parent-selections` from `parent-files`, `tested-selections` from
 `tested-files` and `tested-parent-selections` from `tested-parent-files` with
-the same code. Without
+the same code. Such a workflow leaves `scope` unset and passes `base`,
+`tested` and its four selections as the inputs of those names: they are one
+measurement, and verify fails the step when one of them is set beside
+`scope`, because its own selection compared with the scope's wider one would
+reuse a job that checked less. `required` alone may be set beside `scope`,
+and then takes the place of the scope's `jobs`. Without
 `selections`, verify ignores `base` and requires the merge's parent to have a
 green run. With `base` empty, as when the scope selected every job, each
-selection is `"all"` and needs an `"all"` from the parent. A failure with no
+selection is `"all"` and needs an `"all"` from the parent, and verify looks
+for no green run: `required` then leaves no job out for a base to vouch for.
+A workflow that derives `required` names every job whenever the scope's
+`full` is `true`. A failure with no
 input change (a flaky test, a new vulnerability advisory) is in no scope; the
 nightly full run catches it.
 
@@ -857,7 +864,8 @@ only its jobs decide.
 
 Inputs: `mode` (`record` or `verify`, required), `results` (record:
 `toJSON(needs)`), `path` (`.`, the checkout's directory, as for scope),
-`required` (verify: a JSON array or one job ID per line), `base` (verify: the
+`scope` (verify: the scope's `outputs-file` output, which supplies the next
+seven; only `required` may be set beside it), `required` (verify: a JSON array or one job ID per line), `base` (verify: the
 scope's `base` output), `selections`, `parent-selections`, `tested`,
 `tested-selections` and `tested-parent-selections` (verify: the scope's
 outputs of those names; `tested` needs the other two), `variables` (`toJSON(vars)`, default `{}`;
@@ -903,7 +911,7 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
 - `checked the merge of <head> into <sha>, not into this push's parent`: the
   base moved after the pull request's last run (another pull request merged
   first), so its run did not check this tree's base, and verify had no
-  `tested` for it: the caller does not pass the scope's `tested` outputs, or
+  `tested` for it: the caller passes neither `scope` nor the scope's `tested` outputs, or
   the scope's log says why it rebuilt nothing (`No tested merge`). With
   `, and the scope rebuilt the merge into <sha> for run <id>` the scope
   picked another run or base than the receipt names, as when GitHub made the
@@ -1182,7 +1190,12 @@ the merge the scope rebuilt for that run; a scenario runs the real scope
 action over a Go module whose trunk moved during the run. `test/scope.test.cjs` rebuilds such a merge over a real
 repository whose main moved after the run started. A scenario runs the real scope
 action for the pull request and the push and checks that the push's
-`parent-selections` equal the pull request's `selections`. The smoke job runs
+`parent-selections` equal the pull request's `selections`, then passes the
+push's `outputs-file` to verify as `scope`. `test/fixtures/job-names.json`
+states the job-name rules once (workflow texts with the names each job shows
+as, and job lists with the IDs that passed); this suite and
+`test/scope.test.cjs` both load it, so a case added for one reader binds the
+other. The smoke job runs
 it.
 `test/runner_labels_test.py` covers every place a workflow names a runner, the
 scoped and per-scope label files, and that a missing, failing or malformed
