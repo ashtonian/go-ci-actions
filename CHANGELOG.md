@@ -3,6 +3,17 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.22.0
+
+- **release-please:** the `first-parent` plugin takes `entries`. With
+  `{"type": "first-parent", "entries": "commits"}` in `plugins`, a merged pull
+  request is listed as its branch commits, each in the modules it changes,
+  instead of once as its merge. It is for a repository that batches unrelated
+  changes in one pull request, whose title would otherwise stand for all of them
+  in every module. A branch commit older than a module's last release counts, as
+  it does by default. **Consumers** need no change: `"first-parent"` alone
+  keeps one entry per merge.
+
 ## v1.21.0
 
 - **release-please:** release-please 17.13.1, from 17.12.0. It fails the run
