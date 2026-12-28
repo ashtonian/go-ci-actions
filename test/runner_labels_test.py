@@ -143,6 +143,18 @@ class LabelTests(Workflows):
         code, _ = self.run_main(labels_file=str(file), allow="arc-gone-*\n")
         self.assertEqual(code, 0)
 
+    def test_fails_when_the_directory_holds_no_workflow(self):
+        file = self.root / "labels.json"
+        file.write_text(json.dumps(["arc-live"]))
+        empty = self.root / "empty"
+        empty.mkdir()
+        (empty / "notes.txt").write_text("not a workflow\n")
+        for directory in [self.root / "missing", empty]:
+            for inputs in [{"labels_file": str(file)}, {}]:
+                with self.subTest(directory=directory.name, inputs=sorted(inputs)):
+                    with self.assertRaisesRegex(ValueError, "holds no workflow file"):
+                        self.run_main(workflows=str(directory), **inputs)
+
     def test_a_per_scope_file_gives_the_repository_its_own_and_its_owners_labels(self):
         index = {"owner": ["arc-live"], "owner/repo": ["arc-gone-flow"], "owner/other": ["arc-gone-block"]}
         self.assertEqual(runner_labels.scoped(index, "owner/repo"), ["arc-live", "arc-gone-flow"])

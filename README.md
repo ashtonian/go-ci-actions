@@ -1066,7 +1066,9 @@ this asks the site's runner label service, which serves the labels of the
 runner sets that exist now for one repository: its own and its
 organization's.
 
-It reads every workflow in `workflows` (`.github/workflows`):
+It reads every workflow in `workflows` (`.github/workflows`), and fails when
+that directory is missing or holds no `*.yml` or `*.yaml` file, so a wrong
+path cannot pass as a check:
 
 - `runs-on` as a label, a flow or block list, or `labels:` beside a `group:`;
 - in an expression, each string literal that is a result

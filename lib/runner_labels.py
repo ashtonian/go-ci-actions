@@ -262,6 +262,9 @@ def main(env=os.environ):
         raise ValueError(f"repository {repository!r} is not <owner>/<name>")
     directory = Path(env.get("INPUT_WORKFLOWS", "").strip() or ".github/workflows")
     workflows = sorted(p for p in directory.glob("*") if p.suffix in (".yml", ".yaml") and p.is_file())
+    if not workflows:
+        # Passing here would report a check that read nothing.
+        raise ValueError(f"{directory} holds no workflow file (*.yml or *.yaml)")
     try:
         labels = runner_labels(env, repository)
     except Unavailable as error:
