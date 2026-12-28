@@ -3,7 +3,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {decideBase, describeBuild, globRegExp, goPattern, historyJobs, jobSelections, matcher, parseBuilds, parseConfig, parseOwners,
   selectJobs, workflowJobNames, workflowJobs} = require('../lib/scope.cjs');
-const {passedJobs} = require('../lib/history.cjs');
+const {passedJobs, showsAs} = require('../lib/history.cjs');
 
 const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40), H = 'd'.repeat(40);
 
@@ -94,51 +94,34 @@ test('the job IDs of a workflow file are its top-level jobs keys', () => {
   assert.deepEqual([...workflowJobs('jobs:\n    a:\n      b:\n    c:\n')], ['a', 'c']);
 });
 
+// test/fixtures/job-names.json states the job-name rules once, for this
+// reader and for lib/workflow_outline.py and lib/acceptance.py.
+const jobNames = require('./fixtures/job-names.json');
+
 test('each job shows as its ID or its own name, an expression only by its literal prefix', () => {
-  const text = [
-    'on: push',
-    'jobs:',
-    '  plain:',
-    '    runs-on: x',
-    '    steps:',
-    '      - name: a step',
-    '  named:',
-    '    name: Lint # the job',
-    '  quoted:',
-    "    name: 'it''s # not a comment'",
-    '  matrix:',
-    '    name: "test (go ${{ matrix.go }})"',
-    '  block:',
-    '    name: >',
-    '      folded',
-    '  flow:',
-    '    name: [a]',
-    'env:',
-    '  name: not a job',
-  ].join('\n');
-  assert.deepEqual(Object.fromEntries(workflowJobNames(text)), {
-    plain: {literal: 'plain'},
-    named: {literal: 'Lint'},
-    quoted: {literal: "it's # not a comment"},
-    matrix: {prefix: 'test (go '},
-    block: {prefix: ''},
-    flow: {prefix: ''},
-  });
+  for (const {name, workflow, patterns} of jobNames.workflows) {
+    for (const [ending, called] of [['\n', 'LF'], ['\r\n', 'CRLF']]) {
+      const text = workflow.join(ending) + ending;
+      assert.deepEqual(Object.fromEntries(workflowJobNames(text)), patterns, name + ', with ' + called + ' line ends');
+      assert.deepEqual([...workflowJobs(text)], Object.keys(patterns), name + ', with ' + called + ' line ends');
+    }
+  }
   assert.deepEqual(historyJobs('ci\n\n# a comment\nci\nsdk-release\n'), ['ci', 'sdk-release']);
   assert.deepEqual(historyJobs(''), []);
   assert.throws(() => historyJobs('ci, publish'), /history-jobs must name job IDs, one per line: ci, publish/);
 });
 
+test('a name shows a job as itself, a matrix variant or a called job, a prefix as whatever starts with it', () => {
+  for (const {pattern, shown, other} of jobNames.shows) {
+    for (const name of shown) assert.ok(showsAs(pattern, name), JSON.stringify(pattern) + ' shows ' + name);
+    for (const name of other) assert.ok(!showsAs(pattern, name), JSON.stringify(pattern) + ' does not show ' + name);
+  }
+});
+
 test('a job ID passed when every job shown for it succeeded or was skipped and one succeeded', () => {
-  const job = (name, conclusion) => ({name, conclusion});
-  const patterns = new Map([['ci', {literal: 'ci'}], ['lint', {literal: 'Lint'}], ['test', {prefix: 'test (go '}],
-    ['publish', {literal: 'publish'}]]);
-  const passed = passedJobs([job('ci / work', 'success'), job('ci / docs', 'skipped'), job('Lint', 'skipped'),
-    job('test (go 1.26)', 'success'), job('test (go 1.25)', 'failure'), job('other', 'failure')], patterns);
-  assert.deepEqual(Object.fromEntries(passed), {ci: true, lint: false, test: false});
-  // A name two IDs could both show is evidence for neither.
-  const unreadable = new Map([...patterns, ['any', {prefix: ''}]]);
-  assert.deepEqual(Object.fromEntries(passedJobs([job('ci / work', 'success'), job('Lint', 'success')], unreadable)), {});
+  for (const {name, patterns, jobs, passed} of jobNames.results) {
+    assert.deepEqual(Object.fromEntries(passedJobs(jobs, new Map(Object.entries(patterns)))), passed, name);
+  }
 });
 
 test('the build configurations are every go-builds line with every go-tags tag set', () => {
@@ -532,6 +515,16 @@ test('packaged action refuses a job the workflow does not define', async t => {
     inputs: {INPUT_JOBS: JSON.stringify({docs: ['docs/**'], lnit: ['**']})}}), /ci\.yml does not define: lnit/);
 });
 
+test('packaged action refuses no job of a workflow it does not read whole', async t => {
+  // A job behind an explicit key is one the reader does not list.
+  const repo = repository(t, {'README.md': 'base\n', 'docs/guide.md': 'guide\n',
+    '.github/workflows/ci.yml': 'on: push\njobs:\n  docs:\n  ? hidden\n  : runs-on: ubuntu-latest\n'});
+  const {outputs} = await runScope(t, repo, {event: 'pull_request',
+    payload: {pull_request: {head: {sha: repo.head}, base: {sha: repo.base}, labels: []}},
+    inputs: {INPUT_JOBS: JSON.stringify({docs: ['docs/**'], hidden: ['docs/**'], other: ['Dockerfile']})}});
+  assert.deepEqual(JSON.parse(outputs.jobs), ['docs', 'hidden']);
+});
+
 test('packaged action loads each go-builds configuration', async t => {
   let go = true;
   try { execFileSync('go', ['version'], {stdio: 'ignore'}); } catch { go = false; }
@@ -646,6 +639,27 @@ test('packaged action refuses a history job the history workflow does not define
     routes: {'/repos/o/r/actions/workflows/release.yml/runs': {workflow_runs: [pipelineRun({head_sha: repo.base})]}}});
   assert.equal(outputs.full, 'true');
   assert.match(stdout, /::warning::run history unavailable \(GET actions\/runs\/8\/jobs: HTTP 404\); every job runs/);
+});
+
+test('packaged action takes no run of a history workflow it does not read whole as green, and says so', async t => {
+  // A job behind an explicit key is one the reader does not list.
+  const repo = repository(t, {'README.md': 'base\n', 'docs/guide.md': 'guide\n',
+    '.github/workflows/release.yml': PIPELINE + '  ? hidden\n  : runs-on: ubuntu-latest\n'});
+  const inputs = {INPUT_WORKFLOW: 'release.yml', 'INPUT_JOBS-WORKFLOW': 'ci.yml', 'INPUT_HISTORY-JOBS': 'ci\n'};
+  const {outputs, stdout} = await runScope(t, repo, {event: 'push', payload: {}, inputs, routes: {
+    '/repos/o/r/actions/workflows/release.yml/runs': {workflow_runs: [pipelineRun({head_sha: repo.base})]},
+    '/repos/o/r/actions/runs/8/jobs': {total_count: 1, jobs: [{name: 'ci / lint', conclusion: 'success'}]},
+  }});
+  assert.equal(outputs.full, 'true');
+  assert.equal(outputs.base, '');
+  assert.match(stdout, /::warning::release\.yml is not read whole \(see Job names in the README\), so history-jobs takes no run of it as green\n/);
+  // An ID the reader does not list may be the hidden job's: it is not refused.
+  const unlisted = await runScope(t, repo, {event: 'push', payload: {}, inputs: {...inputs, 'INPUT_HISTORY-JOBS': 'ci\nhidden\n'}, routes: {
+    '/repos/o/r/actions/workflows/release.yml/runs': {workflow_runs: [pipelineRun({head_sha: repo.base})]},
+    '/repos/o/r/actions/runs/8/jobs': {total_count: 1, jobs: [{name: 'ci / lint', conclusion: 'success'}]},
+  }});
+  assert.equal(unlisted.outputs.full, 'true');
+  assert.match(unlisted.stdout, /::warning::release\.yml is not read whole /);
 });
 
 test('packaged action works on a checkout in a subdirectory beside a replaced sibling', async t => {

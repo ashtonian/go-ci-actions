@@ -86,6 +86,10 @@ jobs:
       - run: npm test
       - name: Acceptance receipt contracts
         run: python3 -m unittest discover -s test -p acceptance_test.py
+      - name: Workflow values
+        run: python3 -m unittest discover -s test -p workflow_values_test.py
+      - name: Expression syntax
+        run: python3 -m unittest discover -s test -p expression_syntax_test.py
       - name: Runner label check
         run: python3 -m unittest discover -s test -p runner_labels_test.py
       - name: Private reference check

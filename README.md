@@ -812,9 +812,60 @@ on a dispatch as well.
 shows, read from the workflow file in the push's checkout (the same tree):
 a job's `name`, or its ID when unset, with matrix values appended,
 `name (a, b)`, and the jobs a reusable-workflow call runs, `name / job`. A
-`name` holding an expression matches by its literal prefix; one that is only
-an expression could be any job's. A shown name two job IDs could both have
-is evidence for neither, so give each job a distinct literal prefix.
+`name` holding an expression matches by its literal prefix. A shown name two
+job IDs could both have is evidence for neither, so give each job a distinct
+literal prefix. A job key may be quoted, and an anchor or a tag on the key's
+line leaves the job readable.
+
+A job whose name is not read could show as any name, so a name the run shows
+for another job of the workflow is evidence for neither of the two. Write the
+jobs verify reuses as block mappings with a one-line `name`. A name is not
+read when:
+
+- the `name` is empty or only an expression;
+- the `name`, or the ID of a job without one, is written without quotes and
+  YAML may read it as something other than text: a null (`~`, `null`), a
+  boolean (`true`, `yes`, `on`, `off`), a number (`1.10`, `0x1F`) or a date.
+  Quoted (`name: "1.10"`, `"yes":`), it is the text it quotes;
+- the `name` runs past its line, sits on the line below its key, sits behind
+  an anchor or a tag, or is written twice in the job;
+- the job is written on its key's line (`build: {runs-on: x}`,
+  `deploy: *build`), or an anchor or a tag stands alone on a line directly
+  under it;
+- the job has no `name` and holds a merge key (`<<:`), which may give it one;
+- a key of the job holds an escape the reader does not decode (`"\x41"`).
+
+The file must read whole, as one document whose `jobs` is a block mapping. A
+value takes the lines indented under its key, and a closing bracket alone at
+the key's indent. A file is not read whole when:
+
+- `jobs` or a job's ID is written twice, a merge key (`<<:`) sits among the
+  jobs' keys, or a key at the top level or among them holds an escape the
+  reader does not decode;
+- a line anywhere is one the reader cannot place: an explicit entry
+  (`? key`, `: value`), a key that is an alias or a flow collection
+  (`*a : x`, `[a, b]: x`), or text after an anchor or a tag that stands alone
+  on its line;
+- a scalar or a flow collection starts on a line below its key or dash after
+  a comment in the first column, which one parser reads as taking the lines
+  after it;
+- a value starts with a `-`, `?` or `:` indicator or holds an entry
+  (`needs: - build`, `env: A: 1`), which YAML refuses or reads as a
+  collection;
+- a quote or a bracket is still open over a line indented no deeper than its
+  key, which YAML parsers read as the rest of the value or refuse;
+- it holds what some parsers read as a line break and others as text: a
+  carriage return that no line feed follows, or U+0085, U+2028 or U+2029;
+- it is more than one plain document: a second `---` or `...`, a directive,
+  or anything but a comment after the `---`.
+
+It may then hold jobs the reader does not list, so no shown name is evidence
+for any of its jobs and verify reuses nothing. `scope` reads `history-jobs`
+names by the same rules, takes no run of such a file as green, and warns that
+the file `is not read whole`. Neither refuses a job ID such a file does not
+list as one it does not define. A `jobs` written as a flow mapping
+(`jobs: {build: {…}}`) or as an alias lists no job, so none of its jobs is
+reused.
 
 Tree equality covers the workflow file and everything else in the repository.
 Repository variables are compared through their digest; secrets, the runner
@@ -937,6 +988,11 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
   jobs' shown names collide.
 - `workflow_dispatch takes inputs`: a dispatched run is not reused in this
   workflow.
+- `is not read whole`: the workflow file, or with `history-jobs` the history
+  workflow's, is one the job-name reader does not read whole, for a reason
+  listed under Job names above, so no job a run shows is known to be one of
+  its jobs. verify says so before it asks GitHub anything. Write that part as
+  plain block entries.
 - `has no green run of <file>`: the scope's base did not pass that workflow
   (re-run its trunk run, or wait for the next push). If `<file>` runs only on
   pull requests, it never has one: set `history-workflow` to the workflow
@@ -1085,24 +1141,93 @@ It reads every workflow in `workflows` (`.github/workflows`), and fails when
 that directory is missing or holds no `*.yml` or `*.yaml` file, so a wrong
 path cannot pass as a check:
 
-- `runs-on` as a label, a flow or block list, or `labels:` beside a `group:`;
-- in an expression, each string literal that is a result
-  (`vars.RUNNER || 'arc-x'`, `cond && 'arc-a' || 'arc-b'`), not an operand
-  (`github.event_name == 'push'`), and each item of a literal JSON array
-  (`fromJSON('["arc-a","macos-latest"]')`);
-- through `${{ matrix.KEY }}`, the matrix's values for `KEY` and its
-  `include` entries';
+- `runs-on` as a label, a list of labels, or `labels:` beside a `group:` (a
+  runner group alone names no label to check);
+- in an expression, each string literal and matrix property the expression
+  may evaluate to. The expression is parsed as GitHub parses it: `a || b`
+  gives either, `a && b` gives `b`, `case(c, x, d, y, z)` gives `x`, `y` or
+  `z`, and a comparison, a negation or any other function gives a value of
+  its own, so its operands and arguments name nothing.
+  `matrix.arm && 'arc-arm64' || vars.RUNNER || 'arc-amd64'` names `arc-arm64`
+  and `arc-amd64`; `matrix.os == 'linux' && 'arc-x' || matrix.runner` names
+  `arc-x` and the matrix's runners. `fromJSON` gives what its argument does,
+  read as the JSON it holds (`fromJSON('["arc-a","macos-latest"]')`,
+  `fromJSON(vars.RUNNER || '"arc-a"')`, `fromJSON(matrix.runner)`). Outside
+  `fromJSON` a string is one label, as GitHub takes it:
+  `vars.RUNNER || '["arc-a"]'` names the label `["arc-a"]`;
+- through `matrix.KEY` or `matrix['KEY']`, the matrix's values for `KEY` and
+  its `include` entries', each a label, a list or a `labels:` mapping;
+  through `matrix.KEY.PROPERTY` that property of each, and through
+  `matrix.KEY[0]` that item of each list. A property matches its key
+  whatever the case, as GitHub's expressions do. A matrix, an axis or an
+  `include` made by an expression is read by the JSON list or object
+  `fromJSON` is given in its text
+  (`runner: ${{ fromJSON('["arc-a","arc-b"]') }}`);
 - the inputs named `runner` or `*-runner` of a reusable workflow call, and the
-  defaults of such inputs in `workflow_call`.
+  defaults of such inputs in `workflow_call`. An input is a string, so a list
+  of labels is passed as JSON (`runner: '["self-hosted","arc-a"]'`) and read
+  as that, also where the string is a literal of an expression or a matrix
+  value; `runs-on` itself is not.
 
-A `runs-on` mapping, block or flow (`{group: g, labels: [a]}`), contributes
-its `labels`; a runner group alone names no label to check. Result literals
-count inside parentheses too (`(c && 'arc-a') || 'arc-b'`).
+Each is read in whichever YAML style it is written: block or flow, on its
+key's line, below it or over several lines, quoted, or as a block scalar
+(`>-`). A value behind an anchor (`runs-on: &pool arc-x`) is read without it,
+and an alias (`runs-on: *pool`) as what the nearest anchor of that name above
+it holds.
 
 A label passes when the list holds it, when it is a GitHub-hosted image
 (`ubuntu-*`, `windows-*`, `macos-*`), or when it matches an `allow` pattern.
-Anything else is an error annotated at its line. An expression with no
-literal (`${{ inputs.runner }}`) is checked where its value is written.
+Anything else is an error annotated at its line. These name no label in the
+workflow's text, and nothing is checked for them:
+
+- an empty string (`default: ''`);
+- a context other than the matrix (`${{ inputs.runner }}`,
+  `${{ vars.RUNNER }}`). An input is checked where a workflow in `workflows`
+  passes it or declares its default; a variable is in no workflow file;
+- a label built around an expression (`arc-${{ matrix.size }}`) or by a
+  function (`format('arc-{0}', matrix.size)`);
+- what an index or a property takes from a `fromJSON` result
+  (`fromJSON(vars.RUNNERS)[0]`), and a matrix property whose key is itself an
+  expression (`matrix[inputs.key]`) or every property (`matrix.*`);
+- a matrix made when the workflow runs: a `strategy` or an `include` entry
+  that is an expression, and a matrix, an axis or an `include` whose
+  expression gives `fromJSON` no literal
+  (`matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}`).
+
+An expression is read by its syntax alone, and nothing is evaluated:
+`'arc-a' || 'arc-b'` names both labels, a value that `exclude` removes still
+counts, and a context or function GitHub does not know (`matrx.runner`)
+names nothing.
+
+A place the check does not read gets a warning annotated at its line, naming
+the job or input, or `jobs` or the workflow where none of it is read, and the
+labels named there are not checked; the step still fails on any label it does
+read. Not read are:
+
+- a value behind a tag (`!!str arc-x`);
+- a mapping that holds a merge key (`<<: *defaults`), a key written twice, or
+  an anchor or a tag alone on a line;
+- an alias with no anchor of its name above it, or whose nearest one may be in
+  text that is itself not read;
+- an anchor or alias name with a character other than a letter, a digit, `-`
+  or `_`, where YAML versions end the name differently;
+- a flow collection holding an expression without quotes
+  (`[self-hosted, ${{ matrix.arch }}]`): quote it;
+- a plain or quoted scalar with a blank line inside it, a plain scalar with
+  text after a comment, a block scalar that keeps its last line break (`|`,
+  `>`, `|+`) and ends the file without one, which parsers read differently,
+  and a double-quoted escape that JSON lacks (`"\x41"`);
+- a value with an expression GitHub reads as none, alone or inside a label:
+  one that is no expression (`matrix.os = 'linux'`), is empty (`${{ }}`) or
+  does not end. GitHub refuses the workflow for it;
+- a matrix property an expression reads that two keys spell, differing by
+  case alone; what `fromJSON` is given, a literal or a matrix value, when it
+  is no JSON; and a `runner` input that starts as JSON (`[`, `{`, `"`) and is
+  none;
+- the jobs of a file that is not read whole, by the rules under Job names in
+  [Push acceptance](#push-acceptance), and all of the file unless the doubt
+  is among the jobs' keys alone. A file or a `jobs` written as a flow mapping
+  is read here.
 
 The list comes from `labels-file` when given, else from the runner label
 service: `endpoint`, else the runner's `CI_RUNNER_LABELS_URL`, else
@@ -1118,6 +1243,7 @@ Failure modes, and what each does:
 | Case | Result |
 |---|---|
 | A workflow names a label the list lacks | an error annotation at its line; the step fails |
+| A workflow holds YAML or an expression the check does not read where a label may be named | `::warning file=…,line=…::<place> holds YAML or an expression this does not read, so the runner labels named there are not checked`; the step's result is that of the labels it read |
 | The service refuses, times out, redirects, answers non-`200`, oversized or malformed | `::warning::runner label check skipped: <why>`, `checked=false`, the step passes |
 | No source: no input, variable or bundle entry (a GitHub-hosted runner, a host outside the cluster) | the same warning, naming what is missing |
 | The runner's own URL is malformed | the same warning: it is the runner's to fix, not the change's |

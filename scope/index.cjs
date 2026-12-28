@@ -6,7 +6,7 @@ const path = require('node:path');
 const {input, output} = require('../lib/policy.cjs');
 const {github, latestJobs, passedJobs, workflowFile} = require('../lib/history.cjs');
 const {SHA, decideBase, describeBuild, historyJobs, jobSelections, lines, matcher, parseBuilds, parseConfig, parseOwners,
-  selectJobs, workflowJobNames, workflowJobs} = require('../lib/scope.cjs');
+  selectJobs, workflowJobNames, workflowJobs, workflowReadWhole} = require('../lib/scope.cjs');
 const {CLOSURE_FIELDS, LIST_FIELDS, affectedPackages, binaryClosure, byModule, importArgs, parseStream, rootDirs} =
   require('../lib/goaffected.cjs');
 const GIT_TIMEOUT_MS = 120000;
@@ -229,15 +229,24 @@ async function main() {
     if (!/^[A-Za-z0-9._-]+\.ya?ml$/.test(file)) throw new Error(name + ' must be a file name under .github/workflows');
   }
   const repo = checkoutDir(env.GITHUB_WORKSPACE, input('path'));
-  const defined = workflowJobs(fs.readFileSync(path.join(repo, '.github', 'workflows', jobsWorkflow), 'utf8'));
-  const unknown = config.jobs.map(job => job.id).filter(id => !defined.has(id));
+  // An ID a workflow does not define is refused: a scope entry for it would
+  // select nothing, and a history job that never ran would leave every run
+  // red. A workflow that is not read whole may define IDs its outline does
+  // not list, so none of it is refused.
+  const workflowText = file => fs.readFileSync(path.join(repo, '.github', 'workflows', file), 'utf8');
+  const notDefined = (text, ids) => (workflowReadWhole(text) ? ids.filter(id => !workflowJobs(text).has(id)) : []);
+  const unknown = notDefined(workflowText(jobsWorkflow), config.jobs.map(job => job.id));
   if (unknown.length) throw new Error('jobs names IDs ' + jobsWorkflow + ' does not define: ' + unknown.join(', '));
   // With history-jobs, a run of workflow is green when those jobs passed in
   // its latest attempt, whatever its other jobs (tagging, publishing) did.
   const historyIds = historyJobs(input('history-jobs'));
-  const historyNames = historyIds.length ? workflowJobNames(fs.readFileSync(path.join(repo, '.github', 'workflows', workflow), 'utf8')) : null;
-  const undefinedIds = historyIds.filter(id => !historyNames.has(id));
+  const historyText = historyIds.length ? workflowText(workflow) : '';
+  const historyNames = workflowJobNames(historyText);
+  const undefinedIds = notDefined(historyText, historyIds);
   if (undefinedIds.length) throw new Error('history-jobs names IDs ' + workflow + ' does not define: ' + undefinedIds.join(', '));
+  if (historyIds.length && !workflowReadWhole(historyText)) {
+    console.log('::warning::' + workflow + ' is not read whole (see Job names in the README), so history-jobs takes no run of it as green');
+  }
   const byJobs = file => historyIds.length > 0 && file === workflow;
   const isGreen = async (file, run) => {
     if (!byJobs(file)) return run.conclusion === 'success';

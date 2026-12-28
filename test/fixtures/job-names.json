@@ -1,0 +1,1990 @@
+{
+  "about": [
+    "How a workflow's job IDs map to the names GitHub shows for their runs, and when an ID passed.",
+    "lib/scope.cjs and lib/history.cjs read it for scope and already-passed, lib/workflow_outline.py and",
+    "lib/acceptance.py for acceptance. Both test suites load this file: a case added here binds both readers.",
+    "Each workflow is read with LF and CRLF line ends."
+  ],
+  "workflows": [
+    {
+      "name": "a job shows as its ID, or as its own name key",
+      "workflow": [
+        "on: push",
+        "jobs:",
+        "  plain:",
+        "    runs-on: x",
+        "    steps:",
+        "      - name: a step",
+        "  named:",
+        "    name: Lint # the job",
+        "  quoted:",
+        "    name: 'it''s # not a comment'",
+        "  escaped:",
+        "    name: \"go / \\\"race\\\"\"",
+        "  matrix:",
+        "    name: \"test (go ${{ matrix.go }})\"",
+        "  matrixed:",
+        "    name: test (go ${{ matrix.go }}, ${{ matrix.os }})",
+        "  expression:",
+        "    name: ${{ inputs.label }}",
+        "  block:",
+        "    name: >-",
+        "      folded",
+        "  flow:",
+        "    name: [a]",
+        "  unset:",
+        "    name:",
+        "  blank:",
+        "    name: \"\"",
+        "env:",
+        "  name: not a job"
+      ],
+      "patterns": {
+        "plain": {
+          "literal": "plain"
+        },
+        "named": {
+          "literal": "Lint"
+        },
+        "quoted": {
+          "literal": "it's # not a comment"
+        },
+        "escaped": {
+          "literal": "go / \"race\""
+        },
+        "matrix": {
+          "prefix": "test (go "
+        },
+        "matrixed": {
+          "prefix": "test (go "
+        },
+        "expression": {
+          "prefix": ""
+        },
+        "block": {
+          "prefix": ""
+        },
+        "flow": {
+          "prefix": ""
+        },
+        "unset": {
+          "prefix": ""
+        },
+        "blank": {
+          "prefix": ""
+        }
+      }
+    },
+    {
+      "name": "a name or an ID that YAML may read as no string is not read",
+      "workflow": [
+        "on: push",
+        "jobs:",
+        "  none:",
+        "    name: ~",
+        "  nothing:",
+        "    name: null",
+        "  flag:",
+        "    name: True",
+        "  version:",
+        "    name: 1.10",
+        "  hex:",
+        "    name: 0x1F",
+        "  day:",
+        "    name: 2026-01-01",
+        "  endless:",
+        "    name: -.inf",
+        "  merge:",
+        "    name: <<",
+        "  quoted:",
+        "    name: 'null'",
+        "  double:",
+        "    name: \"1.10\"",
+        "  text:",
+        "    name: v1.10",
+        "  words:",
+        "    name: 3 shards",
+        "  nullable:",
+        "    name: nullable",
+        "  yes:",
+        "    runs-on: x",
+        "  \"null\":",
+        "    runs-on: x",
+        "  1e3:",
+        "    runs-on: x",
+        "  e2e:",
+        "    runs-on: x",
+        "  yes-named:",
+        "    name: Named",
+        "  'off':",
+        "    runs-on: x"
+      ],
+      "patterns": {
+        "none": {
+          "prefix": ""
+        },
+        "nothing": {
+          "prefix": ""
+        },
+        "flag": {
+          "prefix": ""
+        },
+        "version": {
+          "prefix": ""
+        },
+        "hex": {
+          "prefix": ""
+        },
+        "day": {
+          "prefix": ""
+        },
+        "endless": {
+          "prefix": ""
+        },
+        "merge": {
+          "prefix": ""
+        },
+        "quoted": {
+          "literal": "null"
+        },
+        "double": {
+          "literal": "1.10"
+        },
+        "text": {
+          "literal": "v1.10"
+        },
+        "words": {
+          "literal": "3 shards"
+        },
+        "nullable": {
+          "literal": "nullable"
+        },
+        "yes": {
+          "prefix": ""
+        },
+        "null": {
+          "literal": "null"
+        },
+        "1e3": {
+          "prefix": ""
+        },
+        "e2e": {
+          "literal": "e2e"
+        },
+        "yes-named": {
+          "literal": "Named"
+        },
+        "off": {
+          "literal": "off"
+        }
+      }
+    },
+    {
+      "name": "a merge key may hold a job's name, and among the jobs' keys a job",
+      "workflow": [
+        "jobs:",
+        "  merged:",
+        "    <<: *base",
+        "    runs-on: x",
+        "  named:",
+        "    <<: *base",
+        "    name: Named"
+      ],
+      "patterns": {
+        "merged": {
+          "prefix": ""
+        },
+        "named": {
+          "literal": "Named"
+        }
+      }
+    },
+    {
+      "name": "a quoted key is the key it quotes",
+      "workflow": [
+        "\"on\": push",
+        "\"jobs\":",
+        "  \"build\":",
+        "    name: Build",
+        "  'lint':",
+        "    \"name\": Lint",
+        "  test: # a comment",
+        "    'name': 'Test'",
+        "  spaced :",
+        "    name : Spaced"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Build"
+        },
+        "lint": {
+          "literal": "Lint"
+        },
+        "test": {
+          "literal": "Test"
+        },
+        "spaced": {
+          "literal": "Spaced"
+        }
+      }
+    },
+    {
+      "name": "a plain key holds a # or a colon where neither ends it",
+      "workflow": [
+        "jobs:",
+        "  sharp:",
+        "    c#: x",
+        "    name: Sharp",
+        "  colon:",
+        "    node:version: 20",
+        "    name: Colon",
+        "  spaced:",
+        "    a b : c",
+        "    name: Spaced",
+        "  url:",
+        "    http://x: y",
+        "    name: Url",
+        "  comment:",
+        "    a #b: c",
+        "    name: Not read",
+        "  last:",
+        "    name: Last"
+      ],
+      "patterns": {
+        "sharp": {
+          "literal": "Sharp"
+        },
+        "colon": {
+          "literal": "Colon"
+        },
+        "spaced": {
+          "literal": "Spaced"
+        },
+        "url": {
+          "literal": "Url"
+        },
+        "comment": {
+          "prefix": ""
+        },
+        "last": {
+          "literal": "Last"
+        }
+      }
+    },
+    {
+      "name": "a dash before a tab starts a sequence item, as before a space",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: Build",
+        "  -\tname: No job's",
+        "  - name: Nor this"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Build"
+        }
+      }
+    },
+    {
+      "name": "a line may start several items, each holding the next",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    strategy:",
+        "      matrix:",
+        "        v:",
+        "          - - x",
+        "            - y",
+        "          - - - z",
+        "          - -",
+        "    name: Build",
+        "  b:",
+        "    name: Named"
+      ],
+      "patterns": {
+        "a": {
+          "literal": "Build"
+        },
+        "b": {
+          "literal": "Named"
+        }
+      }
+    },
+    {
+      "name": "a job written on its key's line is a job whose name is not read",
+      "workflow": [
+        "jobs:",
+        "  inline: {runs-on: x, name: Shown, steps: []}",
+        "  empty: {}",
+        "  anchored: &shared",
+        "    name: Anchored",
+        "  commented: &other # an anchor, then a comment",
+        "    runs-on: x",
+        "  alias: *shared",
+        "  plain:",
+        "    name: Plain"
+      ],
+      "patterns": {
+        "inline": {
+          "prefix": ""
+        },
+        "empty": {
+          "prefix": ""
+        },
+        "anchored": {
+          "literal": "Anchored"
+        },
+        "commented": {
+          "literal": "commented"
+        },
+        "alias": {
+          "prefix": ""
+        },
+        "plain": {
+          "literal": "Plain"
+        }
+      }
+    },
+    {
+      "name": "comments and blank lines do not end the jobs",
+      "workflow": [
+        "jobs: # every job",
+        "  first:",
+        "    name: First",
+        "",
+        "# a comment in the first column",
+        "  second:",
+        "      # a comment deeper than the job's keys",
+        "    name: Second",
+        "#  commented:",
+        "#    name: Out",
+        "  third:",
+        "    runs-on: x # no name",
+        "",
+        "on: push"
+      ],
+      "patterns": {
+        "first": {
+          "literal": "First"
+        },
+        "second": {
+          "literal": "Second"
+        },
+        "third": {
+          "literal": "third"
+        }
+      }
+    },
+    {
+      "name": "only a job's own name key names it",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    strategy:",
+        "      matrix:",
+        "        name: [a, b]",
+        "    env:",
+        "      name: a variable",
+        "    steps:",
+        "      - name: a step",
+        "        with:",
+        "          name: an input",
+        "    name: Real",
+        "  call:",
+        "    uses: ./.github/workflows/called.yml",
+        "    with:",
+        "      name: an input"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Real"
+        },
+        "call": {
+          "literal": "call"
+        }
+      }
+    },
+    {
+      "name": "any indentation, and text that only looks like keys",
+      "workflow": [
+        "jobs:",
+        "    script:",
+        "        env:",
+        "            TEXT: |",
+        "                name: text in a block",
+        "        name: Script",
+        "    folded:",
+        "        if: >",
+        "            name: text in a block",
+        "        runs-on: x",
+        "    steps:",
+        "        runs-on: x",
+        "        steps:",
+        "        - name: a step at its key's indent",
+        "          run: true"
+      ],
+      "patterns": {
+        "script": {
+          "literal": "Script"
+        },
+        "folded": {
+          "literal": "folded"
+        },
+        "steps": {
+          "literal": "steps"
+        }
+      }
+    },
+    {
+      "name": "a workflow without a jobs mapping defines none",
+      "workflow": [
+        "on: push",
+        "env:",
+        "  jobs:",
+        "    nested:",
+        "      name: Not a job"
+      ],
+      "patterns": {}
+    },
+    {
+      "name": "an empty jobs mapping defines none",
+      "workflow": [
+        "on: push",
+        "jobs: {}"
+      ],
+      "patterns": {}
+    },
+    {
+      "name": "jobs written twice leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    name: One",
+        "on: push",
+        "\"jobs\":",
+        "  b:",
+        "    name: Two"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a job ID written twice leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    name: One",
+        "  b:",
+        "    name: Two",
+        "  'a':",
+        "    name: Three"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a name written twice is not read",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    name: One",
+        "    runs-on: x",
+        "    \"name\": Two",
+        "  b:",
+        "    name: Named",
+        "    steps:",
+        "      - name: One",
+        "        name: Two"
+      ],
+      "patterns": {
+        "a": {
+          "prefix": ""
+        },
+        "b": {
+          "literal": "Named"
+        }
+      }
+    },
+    {
+      "name": "a flow mapping or an alias under a job's key is a job whose name is not read",
+      "workflow": [
+        "jobs:",
+        "  flow:",
+        "    {name: test, runs-on: x}",
+        "  test:",
+        "    runs-on: x",
+        "  shared: &shared",
+        "    name: Shared",
+        "  alias:",
+        "    *shared",
+        "  spans:",
+        "    {runs-on: x,",
+        "     name: Spans}",
+        "  nested:",
+        "    runs-on: [x,",
+        "      y]",
+        "    name: Nested"
+      ],
+      "patterns": {
+        "flow": {
+          "prefix": ""
+        },
+        "test": {
+          "literal": "test"
+        },
+        "shared": {
+          "literal": "Shared"
+        },
+        "alias": {
+          "prefix": ""
+        },
+        "spans": {
+          "prefix": ""
+        },
+        "nested": {
+          "literal": "Nested"
+        }
+      }
+    },
+    {
+      "name": "a name that runs past its line is not read",
+      "workflow": [
+        "jobs:",
+        "  folded:",
+        "    name: Build",
+        "      and test",
+        "    runs-on: x",
+        "  quoted:",
+        "    name: \"Build",
+        "      and test\"",
+        "  plain:",
+        "    name: Plain"
+      ],
+      "patterns": {
+        "folded": {
+          "prefix": ""
+        },
+        "quoted": {
+          "prefix": ""
+        },
+        "plain": {
+          "literal": "Plain"
+        }
+      }
+    },
+    {
+      "name": "quotes hold a # only where YAML reads them as quotes",
+      "workflow": [
+        "jobs:",
+        "  apostrophe:",
+        "    name: Don't stop # a comment",
+        "  single:",
+        "    name: 'kept # here' # a comment",
+        "  double:",
+        "    name: \"an \\\" escaped # quote\" # a comment",
+        "  inner:",
+        "    name: 5 o'clock 'run # not a comment'",
+        "  hash:",
+        "    name: issue#12 # a comment"
+      ],
+      "patterns": {
+        "apostrophe": {
+          "literal": "Don't stop"
+        },
+        "single": {
+          "literal": "kept # here"
+        },
+        "double": {
+          "literal": "an \" escaped # quote"
+        },
+        "inner": {
+          "literal": "5 o'clock 'run"
+        },
+        "hash": {
+          "literal": "issue#12"
+        }
+      }
+    },
+    {
+      "name": "an anchor or a tag on the jobs mapping leaves its jobs readable",
+      "workflow": [
+        "on: push",
+        "jobs: &all # every job",
+        "  build:",
+        "    name: Build",
+        "  test:",
+        "    runs-on: x"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Build"
+        },
+        "test": {
+          "literal": "test"
+        }
+      }
+    },
+    {
+      "name": "a document indented as a whole reads as one that is not",
+      "workflow": [
+        "  on: push",
+        "  jobs:",
+        "    build:",
+        "      name: Build",
+        "    test:",
+        "      runs-on: x",
+        "  env:",
+        "    name: no"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Build"
+        },
+        "test": {
+          "literal": "test"
+        }
+      }
+    },
+    {
+      "name": "a carriage return alone ends a line for some parsers and not for others: the file is not read whole",
+      "workflow": [
+        "jobs:",
+        "  build: # a comment\r  hidden:",
+        "    name: Hidden"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "hidden": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a file whose lines end in a carriage return alone is not read whole",
+      "workflow": [
+        "jobs:\r  build:\r    name: Build\r  test:"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "test": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a file with a break parsers disagree on is in doubt from its first line, and its jobs are listed",
+      "workflow": [
+        "only text",
+        "jobs:",
+        "  build:",
+        "    name: a\u2028b"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a next-line character, a line break to YAML 1.1 alone, leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: Build\u0085",
+        "  test:",
+        "    name: Test"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "test": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a line separator leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  build: # a\u2028  hidden:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a paragraph separator leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: \"Build\u2029and test\""
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a quoted scalar or flow collection takes the lines indented under its key",
+      "workflow": [
+        "jobs:",
+        "  closes:",
+        "    needs: [",
+        "      scope,",
+        "      lint",
+        "    ]",
+        "    name: Closes",
+        "  mapping:",
+        "    env: {",
+        "      name: Not the job's,",
+        "      OTHER: x",
+        "    }",
+        "    name: Mapping",
+        "  quoted:",
+        "    env:",
+        "      NOTE: \"first",
+        "",
+        "        name: Not the job's either\"",
+        "    name: Quoted",
+        "  doubled:",
+        "    env:",
+        "      NOTE: 'it''s",
+        "        name: still the note'",
+        "    name: Doubled",
+        "  apostrophe:",
+        "    needs: [don't, stop]",
+        "    name: Apostrophe",
+        "  commented:",
+        "    needs: [scope, # not \"a quote",
+        "# nor one in the first column: [",
+        "      lint]",
+        "    name: Commented",
+        "  blank:",
+        "    needs: [scope,",
+        "",
+        "    ]",
+        "    name: Blank",
+        "  next:",
+        "    name: Next"
+      ],
+      "patterns": {
+        "closes": {
+          "literal": "Closes"
+        },
+        "mapping": {
+          "literal": "Mapping"
+        },
+        "quoted": {
+          "literal": "Quoted"
+        },
+        "doubled": {
+          "literal": "Doubled"
+        },
+        "apostrophe": {
+          "literal": "Apostrophe"
+        },
+        "commented": {
+          "literal": "Commented"
+        },
+        "blank": {
+          "literal": "Blank"
+        },
+        "next": {
+          "literal": "Next"
+        }
+      }
+    },
+    {
+      "name": "a name with lines under it is not read",
+      "workflow": [
+        "jobs:",
+        "  item:",
+        "    name: Unit tests",
+        "      - linux",
+        "    runs-on: x",
+        "  dash:",
+        "    name: Unit tests",
+        "      -",
+        "  expression:",
+        "    name: Test",
+        "      - ${{ matrix.os }}",
+        "  quoted:",
+        "    name: 'a''",
+        "      b: c'",
+        "  plain:",
+        "    name: Plain"
+      ],
+      "patterns": {
+        "item": {
+          "prefix": ""
+        },
+        "dash": {
+          "prefix": ""
+        },
+        "expression": {
+          "prefix": ""
+        },
+        "quoted": {
+          "prefix": ""
+        },
+        "plain": {
+          "literal": "Plain"
+        }
+      }
+    },
+    {
+      "name": "white space is a space or a tab, and a byte order mark only starts the file",
+      "workflow": [
+        "\ufeffjobs:",
+        "  no-break:",
+        "    name: Build\u00a0",
+        "  mark:",
+        "    name: Build\ufeff",
+        "  wide:",
+        "    name: \u3000Build",
+        "  after-quote:",
+        "    name: \"Build\"\ufeff",
+        "  tabbed:",
+        "    name:\tTabbed\t# a comment"
+      ],
+      "patterns": {
+        "no-break": {
+          "literal": "Build\u00a0"
+        },
+        "mark": {
+          "literal": "Build\ufeff"
+        },
+        "wide": {
+          "literal": "\u3000Build"
+        },
+        "after-quote": {
+          "prefix": ""
+        },
+        "tabbed": {
+          "literal": "Tabbed"
+        }
+      }
+    },
+    {
+      "name": "a quoted key is read as YAML reads it, and one that is not read hides its siblings",
+      "workflow": [
+        "jobs:",
+        "  \"bu\\u0069ld\":",
+        "    \"na\\u006de\": Real",
+        "  'it''s':",
+        "    name: Quoted",
+        "  inner:",
+        "    \"\\x6eame\": Hidden",
+        "    runs-on: x",
+        "  after:",
+        "    name: After"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Real"
+        },
+        "it's": {
+          "literal": "Quoted"
+        },
+        "inner": {
+          "prefix": ""
+        },
+        "after": {
+          "literal": "After"
+        }
+      }
+    },
+    {
+      "name": "a key among the jobs' that is not decoded may be any job's",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    runs-on: x",
+        "  \"\\x6eot\":",
+        "    name: Hidden",
+        "  test:",
+        "    name: Test"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "\\x6eot": {
+          "unknown": true
+        },
+        "test": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "text among the jobs' keys that is no key may be a job the readers do not list",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: Build",
+        "  *shared",
+        "  test:",
+        "    name: Test"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "test": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a quote left open where a line is indented no deeper than its key leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  quoted:",
+        "    env:",
+        "      NOTE: \"first",
+        "    name: Not the job's\"",
+        "    runs-on: x",
+        "  next:",
+        "    name: Next"
+      ],
+      "patterns": {
+        "quoted": {
+          "unknown": true
+        },
+        "next": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a quote opened behind a second dash is a quote",
+      "workflow": [
+        "on: push",
+        "jobs:",
+        "  a:",
+        "    strategy:",
+        "      matrix:",
+        "        v:",
+        "        - - \"s",
+        "t: |",
+        "          \"",
+        "  b:",
+        "    runs-on: x"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a quote behind an anchor is a quote",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    env:",
+        "      NOTE: &note \"first",
+        "    name: Not the job's\"",
+        "  lint:",
+        "    name: Lint"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "lint": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a quote or a bracket inside a plain scalar is text",
+      "workflow": [
+        "jobs:",
+        "  mapping:",
+        "    env: {MSG: back in the '90s}",
+        "    name: Mapping",
+        "  sequence:",
+        "    needs: [rock 'n, roll]",
+        "    name: Sequence",
+        "  adjacent:",
+        "    env: {\"A\":'b}', C: [d:'e]}",
+        "    name: Adjacent",
+        "  folded:",
+        "    env:",
+        "      MSG: one",
+        "        - [two",
+        "    name: Folded",
+        "  next:",
+        "    name: Next"
+      ],
+      "patterns": {
+        "mapping": {
+          "literal": "Mapping"
+        },
+        "sequence": {
+          "literal": "Sequence"
+        },
+        "adjacent": {
+          "literal": "Adjacent"
+        },
+        "folded": {
+          "literal": "Folded"
+        },
+        "next": {
+          "literal": "Next"
+        }
+      }
+    },
+    {
+      "name": "an anchor or a tag in a flow collection comes before its value",
+      "workflow": [
+        "jobs:",
+        "  tagged:",
+        "    needs: [!!str \"a # b\"]",
+        "    name: Tagged",
+        "  anchored:",
+        "    needs: [&note \"one ] two\",",
+        "    ]",
+        "    name: Anchored"
+      ],
+      "patterns": {
+        "tagged": {
+          "literal": "Tagged"
+        },
+        "anchored": {
+          "literal": "Anchored"
+        }
+      }
+    },
+    {
+      "name": "a value on the line below its key takes the lines under that key",
+      "workflow": [
+        "jobs:",
+        "  quoted:",
+        "    env:",
+        "      HELP:",
+        "        'usage:",
+        "        filter: [pattern'",
+        "    name: Quoted",
+        "  plain:",
+        "    env:",
+        "      HELP:",
+        "        usage",
+        "        name: [pattern",
+        "    name: Plain",
+        "  next:",
+        "    name: Next"
+      ],
+      "patterns": {
+        "quoted": {
+          "literal": "Quoted"
+        },
+        "plain": {
+          "literal": "Plain"
+        },
+        "next": {
+          "literal": "Next"
+        }
+      }
+    },
+    {
+      "name": "a value starts on the first line under its key, and on no later one",
+      "workflow": [
+        "jobs:",
+        "  &all",
+        "  [not, a, job]",
+        "  build:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a merge key among the jobs' keys leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  <<: *shared",
+        "  build:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "<<": {
+          "unknown": true
+        },
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a block scalar's lines are text, whatever its header carries",
+      "workflow": [
+        "jobs:",
+        "  plain:",
+        "    run: |",
+        "      note: \"open",
+        "    name: Plain",
+        "  anchored:",
+        "    if: &trusted >-",
+        "      name: \"open",
+        "    name: Anchored",
+        "  tagged:",
+        "    run: !!str |",
+        "      name: [open",
+        "    name: Tagged",
+        "  both:",
+        "    run: &script !!str |-",
+        "      name: 'open",
+        "    name: Both",
+        "  item:",
+        "    strategy:",
+        "      matrix:",
+        "        script:",
+        "          - &step |",
+        "            name: \"open",
+        "    name: Item"
+      ],
+      "patterns": {
+        "plain": {
+          "literal": "Plain"
+        },
+        "anchored": {
+          "literal": "Anchored"
+        },
+        "tagged": {
+          "literal": "Tagged"
+        },
+        "both": {
+          "literal": "Both"
+        },
+        "item": {
+          "literal": "Item"
+        }
+      }
+    },
+    {
+      "name": "a key behind an anchor or a tag is a key",
+      "workflow": [
+        "jobs:",
+        "  &first build:",
+        "    name: Build",
+        "  !!str test:",
+        "    &name name: Test"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Build"
+        },
+        "test": {
+          "literal": "Test"
+        }
+      }
+    },
+    {
+      "name": "a tag or an anchor before a colon is no key",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    name: Build",
+        "  !t : x"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "an anchor before an indicator starts no key, whatever follows it",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    env:",
+        "      &x - k: v",
+        "  b:",
+        "    name: Named"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a line that starts or ends a document is not part of it",
+      "workflow": [
+        "--- # one document",
+        "jobs:",
+        "  build:",
+        "    name: Build",
+        "... # and no more",
+        "",
+        "# but a comment"
+      ],
+      "patterns": {
+        "build": {
+          "literal": "Build"
+        }
+      }
+    },
+    {
+      "name": "a file of more than one document is not read whole",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: Build",
+        "---",
+        "jobs:",
+        "  build:",
+        "    name: Other"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a marker after an entry starts another document",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: Build",
+        "---",
+        "on: push"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a marker ends a scalar that is the whole document, and the file holds another",
+      "workflow": [
+        "only text",
+        "---",
+        "jobs:",
+        "  build:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "only one line starts a document",
+      "workflow": [
+        "---",
+        "---",
+        "jobs:",
+        "  build:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a document's start that carries more than a comment leaves the file not read whole",
+      "workflow": [
+        "--- !!map",
+        "jobs:",
+        "  build:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "an explicit key is a job the readers do not list",
+      "workflow": [
+        "jobs:",
+        "  ? build",
+        "  : name: Build",
+        "  test:",
+        "    name: Test"
+      ],
+      "patterns": {
+        "test": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "an explicit entry anywhere leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    steps:",
+        "      - ? run",
+        "        : x",
+        "  b:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "an explicit value alone leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    env:",
+        "      : x",
+        "  b:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a value that starts with an indicator leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    runs-on: - x",
+        "  b:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a value that holds an entry leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    env: A: 1",
+        "  b:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "an item whose anchor comes before a dash leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    needs:",
+        "      - &n - x",
+        "  b:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a value below its key that starts with an indicator leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    needs:",
+        "      &n ? x",
+        "  b:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a line that is no entry, item or value leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    runs-on: x",
+        "    [push, pull]: y",
+        "  b:",
+        "    name: Build"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "an anchor or a tag alone on a line under a job leaves its name unread",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    &anchor",
+        "    name: Build",
+        "  b:",
+        "    name: Named"
+      ],
+      "patterns": {
+        "a": {
+          "prefix": ""
+        },
+        "b": {
+          "literal": "Named"
+        }
+      }
+    },
+    {
+      "name": "a value on the line after an anchor alone leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    needs:",
+        "      !!str",
+        "      build",
+        "  b:",
+        "    name: Named"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a value below its key or dash after a comment in the first column leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  a:",
+        "    needs:",
+        "      -",
+        "",
+        "# a comment in the first column",
+        "        build",
+        "      - test",
+        "  b:",
+        "    name: Named"
+      ],
+      "patterns": {
+        "a": {
+          "unknown": true
+        },
+        "b": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a comment in the first column before an entry is no doubt about a value below a later key",
+      "workflow": [
+        "# a comment in the first column",
+        "jobs:",
+        "  a:",
+        "    name:",
+        "      # an indented comment",
+        "      Below",
+        "  b:",
+        "    name: Named"
+      ],
+      "patterns": {
+        "a": {
+          "prefix": ""
+        },
+        "b": {
+          "literal": "Named"
+        }
+      }
+    },
+    {
+      "name": "a line in open brackets indented no deeper than their key leaves the file not read whole",
+      "workflow": [
+        "jobs:",
+        "  first:",
+        "    needs: [a,",
+        "b]",
+        "    name: First",
+        "  second:",
+        "    name: Second",
+        "env:",
+        "  third:",
+        "    name: no"
+      ],
+      "patterns": {
+        "first": {
+          "unknown": true
+        },
+        "second": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "only a closing bracket continues a collection at its key's indent",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    env: [a,",
+        "    name: Not the job's]",
+        "  lint:",
+        "    name: Lint"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "lint": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "a blank line does not end an open quote",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    env:",
+        "      NOTE: \"first",
+        "",
+        "  fake: second\"",
+        "    name: Build"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        },
+        "fake": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "text after a document's end is another document",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: Build",
+        "...",
+        "on: push"
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    },
+    {
+      "name": "only one line ends a document",
+      "workflow": [
+        "jobs:",
+        "  build:",
+        "    name: Build",
+        "...",
+        "..."
+      ],
+      "patterns": {
+        "build": {
+          "unknown": true
+        }
+      }
+    }
+  ],
+  "shows": [
+    {
+      "pattern": {
+        "literal": "ci"
+      },
+      "shown": [
+        "ci",
+        "ci (linux)",
+        "ci (go 1.26, linux)",
+        "ci / inner",
+        "ci / inner (a)"
+      ],
+      "other": [
+        "cid",
+        "x ci",
+        "ci(linux)",
+        "ci/inner",
+        "CI",
+        ""
+      ]
+    },
+    {
+      "pattern": {
+        "literal": "go / race"
+      },
+      "shown": [
+        "go / race",
+        "go / race / unit"
+      ],
+      "other": [
+        "go / racer",
+        "go"
+      ]
+    },
+    {
+      "pattern": {
+        "prefix": "test (go "
+      },
+      "shown": [
+        "test (go 1.26, linux)",
+        "test (go "
+      ],
+      "other": [
+        "test (linux)",
+        "tests",
+        "test"
+      ]
+    },
+    {
+      "pattern": {
+        "prefix": ""
+      },
+      "shown": [
+        "anything",
+        ""
+      ],
+      "other": []
+    },
+    {
+      "pattern": {
+        "unknown": true
+      },
+      "shown": [],
+      "other": [
+        "anything",
+        "build",
+        ""
+      ]
+    }
+  ],
+  "results": [
+    {
+      "name": "every job shown for an ID succeeded or was skipped, and one succeeded",
+      "patterns": {
+        "ci": {
+          "literal": "ci"
+        },
+        "lint": {
+          "literal": "Lint"
+        },
+        "test": {
+          "prefix": "test (go "
+        },
+        "publish": {
+          "literal": "publish"
+        }
+      },
+      "jobs": [
+        {
+          "name": "ci / work",
+          "conclusion": "success"
+        },
+        {
+          "name": "ci / docs",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "Lint",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "test (go 1.26)",
+          "conclusion": "success"
+        },
+        {
+          "name": "test (go 1.25)",
+          "conclusion": "failure"
+        },
+        {
+          "name": "other",
+          "conclusion": "failure"
+        }
+      ],
+      "passed": {
+        "ci": true,
+        "lint": false,
+        "test": false
+      },
+      "ambiguous": []
+    },
+    {
+      "name": "a job that did not succeed fails its ID, whatever it did instead",
+      "patterns": {
+        "cancelled": {
+          "literal": "cancelled"
+        },
+        "neutral": {
+          "literal": "neutral"
+        },
+        "timed": {
+          "literal": "timed"
+        },
+        "running": {
+          "literal": "running"
+        },
+        "skipped": {
+          "literal": "skipped"
+        },
+        "mixed": {
+          "literal": "mixed"
+        },
+        "passed": {
+          "literal": "passed"
+        }
+      },
+      "jobs": [
+        {
+          "name": "cancelled (a)",
+          "conclusion": "success"
+        },
+        {
+          "name": "cancelled (b)",
+          "conclusion": "cancelled"
+        },
+        {
+          "name": "neutral",
+          "conclusion": "neutral"
+        },
+        {
+          "name": "timed",
+          "conclusion": "timed_out"
+        },
+        {
+          "name": "running (a)",
+          "conclusion": "success"
+        },
+        {
+          "name": "running (b)",
+          "conclusion": null
+        },
+        {
+          "name": "skipped (a)",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "skipped (b)",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "mixed (a)",
+          "conclusion": "skipped"
+        },
+        {
+          "name": "mixed (b)",
+          "conclusion": "success"
+        },
+        {
+          "name": "passed",
+          "conclusion": "success"
+        }
+      ],
+      "passed": {
+        "cancelled": false,
+        "neutral": false,
+        "timed": false,
+        "running": false,
+        "skipped": false,
+        "mixed": true,
+        "passed": true
+      },
+      "ambiguous": []
+    },
+    {
+      "name": "a name two IDs could both show is evidence for neither",
+      "patterns": {
+        "ci": {
+          "literal": "ci"
+        },
+        "lint": {
+          "literal": "Lint"
+        },
+        "test": {
+          "prefix": "test (go "
+        },
+        "publish": {
+          "literal": "publish"
+        },
+        "any": {
+          "prefix": ""
+        }
+      },
+      "jobs": [
+        {
+          "name": "ci / work",
+          "conclusion": "success"
+        },
+        {
+          "name": "Lint",
+          "conclusion": "success"
+        },
+        {
+          "name": "other",
+          "conclusion": "success"
+        }
+      ],
+      "passed": {},
+      "ambiguous": [
+        "any",
+        "ci",
+        "lint"
+      ]
+    },
+    {
+      "name": "an ID whose name another ID's prefix covers is told apart only where the names differ",
+      "patterns": {
+        "unit": {
+          "prefix": "test "
+        },
+        "all": {
+          "literal": "test"
+        }
+      },
+      "jobs": [
+        {
+          "name": "test (linux)",
+          "conclusion": "success"
+        },
+        {
+          "name": "test unit",
+          "conclusion": "failure"
+        },
+        {
+          "name": "test",
+          "conclusion": "success"
+        }
+      ],
+      "passed": {},
+      "ambiguous": [
+        "all",
+        "unit"
+      ]
+    },
+    {
+      "name": "a job the run does not name belongs to no ID",
+      "patterns": {
+        "ci": {
+          "literal": "ci"
+        }
+      },
+      "jobs": [
+        {
+          "conclusion": "success"
+        },
+        {
+          "name": "",
+          "conclusion": "success"
+        }
+      ],
+      "passed": {},
+      "ambiguous": []
+    },
+    {
+      "name": "the only job's name, not read, is every name the run shows",
+      "patterns": {
+        "only": {
+          "prefix": ""
+        }
+      },
+      "jobs": [
+        {
+          "name": "a (linux)",
+          "conclusion": "success"
+        },
+        {
+          "name": "b",
+          "conclusion": "skipped"
+        }
+      ],
+      "passed": {
+        "only": true
+      },
+      "ambiguous": []
+    },
+    {
+      "name": "a job of a workflow that is not read whole is shown by no name",
+      "patterns": {
+        "only": {
+          "unknown": true
+        }
+      },
+      "jobs": [
+        {
+          "name": "only",
+          "conclusion": "success"
+        },
+        {
+          "name": "b",
+          "conclusion": "success"
+        }
+      ],
+      "passed": {},
+      "ambiguous": []
+    }
+  ]
+}

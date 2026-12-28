@@ -1003,6 +1003,27 @@ class NamedJobTests(Harness):
         self.assertEqual(self.verdict.remaining, ["lint", "test"])
         self.assertIn("job names the run cannot tell apart", reason)
 
+    def test_a_workflow_not_read_whole_is_evidence_for_none_of_its_jobs(self):
+        hidden = "  ? hidden\n  : runs-on: ubuntu-latest\n"
+        cases = {
+            # A job behind an explicit key is one the outline does not list.
+            "a job the outline does not list": self.workflow + hidden,
+            "no job the outline lists": "on:\n  pull_request:\n  push:\njobs:\n" + hidden,
+            "a second document": self.workflow + "---\njobs:\n  other:\n    runs-on: ubuntu-latest\n",
+            "jobs a merge key may hold": self.workflow + "  <<: *more\n",
+            # Read as a line break, it would leave a file of two more jobs that is read whole.
+            "a carriage return alone, read as it is written": self.workflow + "  last: # a comment\r  hidden:\n    runs-on: ubuntu-latest\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                (self.repo / WORKFLOW).write_text(text)
+                (reused, reason), api = self.verify()
+                self.assertFalse(reused, reason)
+                self.assertIsNone(self.verdict.remaining)
+                self.assertEqual(reason, "ci.yml is not read whole (see Job names in the README), so no run of it is "
+                                         "evidence for its jobs: nothing is reused")
+                self.assertEqual(api.calls, [], "decided from the checkout")
+
 
 PIPELINE = """on: push
 jobs:
@@ -1028,6 +1049,31 @@ class HistoryJobsTests(Harness):
     def judge(self, run, jobs):
         trunk = {"actions/workflows/trunk.yml/runs": [self.trunk_run(**run)]}
         return self.verify(trunk=trunk, jobs={**self.jobs, 30: [job(name, conclusion) for name, conclusion in jobs]})
+
+    def test_a_history_workflow_not_read_whole_has_no_green_run(self):
+        (self.repo / ".github" / "workflows" / "trunk.yml").write_text(PIPELINE + "  ? hidden\n  : runs-on: ubuntu-latest\n")
+        (reused, reason), api = self.judge({}, [("ci / lint", "success"), ("ci / test (go 1.25)", "success")])
+        self.assertFalse(reused, reason)
+        self.assertIsNone(self.verdict.green_base)
+        self.assertEqual(reason, "trunk.yml is not read whole (see Job names in the README), so no run of it is "
+                                 "evidence for its jobs: nothing is reused")
+        self.assertEqual(api.calls, [])
+        # An ID the outline does not list may be the hidden job's: it is not refused.
+        with patch.dict(os.environ, {"INPUT_HISTORY_JOBS": "ci\nhidden\n"}):
+            (reused, unlisted), _ = self.judge({}, [])
+        self.assertFalse(reused)
+        self.assertEqual(unlisted, reason)
+        # Nor is one refused that a carriage return alone, read as a line break, would leave undefined.
+        (self.repo / ".github" / "workflows" / "trunk.yml").write_text(PIPELINE + "  last: # a comment\r  other:\n    runs-on: x\n")
+        with patch.dict(os.environ, {"INPUT_HISTORY_JOBS": "ci\nmissing\n"}):
+            (reused, unlisted), _ = self.judge({}, [])
+        self.assertFalse(reused)
+        self.assertEqual(unlisted, reason)
+        (self.repo / ".github" / "workflows" / "trunk.yml").write_text(PIPELINE + "  ? hidden\n  : runs-on: ubuntu-latest\n")
+        # Without history-jobs a run of it is green by its conclusion, whatever the file holds.
+        with patch.dict(os.environ, {"INPUT_HISTORY_JOBS": ""}):
+            (reused, reason), _ = self.judge({}, [])
+        self.assertTrue(reused, reason)
 
     def test_a_history_run_is_green_by_its_named_jobs(self):
         cases = [
@@ -1103,54 +1149,45 @@ class ActionTests(unittest.TestCase):
 
 
 class WorkflowOutlineTests(unittest.TestCase):
+    # test/fixtures/job-names.json states the job-name rules once, for these
+    # readers and for lib/scope.cjs and lib/history.cjs.
+    JOB_NAMES = json.loads((Path(__file__).parent / "fixtures" / "job-names.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def pattern(document):
+        import workflow_outline
+        return workflow_outline.NamePattern(**document)
+
+    @staticmethod
+    def document(pattern):
+        if pattern.unknown:
+            return {"unknown": True}
+        return {"literal": pattern.literal} if pattern.literal is not None else {"prefix": pattern.prefix}
+
     def test_job_names(self):
         import workflow_outline
-        patterns = workflow_outline.job_name_patterns("""
-jobs:
-  plain:
-  named:
-    name: Build image   # a comment
-  quoted:
-    name: "go / race"
-  matrixed:
-    name: test (go ${{ matrix.go }}, ${{ matrix.os }})
-  unreadable:
-    name: ${{ inputs.label }}
-  block:
-    name: >-
-      folded
-""")
-        cases = {
-            "plain": (["plain", "plain (linux)", "plain / inner"], ["plainer", "x plain"]),
-            "named": (["Build image", "Build image (arm64)"], ["named", "Build images"]),
-            "quoted": (["go / race", "go / race / unit"], ["go / racer"]),
-            "matrixed": (["test (go 1.26, linux)"], ["test (linux)", "tests"]),
-            "unreadable": (["anything"], []),
-            "block": (["anything"], []),
-        }
-        for job_id, (shown, other) in cases.items():
-            with self.subTest(job_id):
-                self.assertTrue(all(patterns[job_id].matches(name) for name in shown))
-                self.assertFalse(any(patterns[job_id].matches(name) for name in other))
+        for case in self.JOB_NAMES["workflows"]:
+            for ending in ("\n", "\r\n"):
+                with self.subTest(case["name"], ending=ending):
+                    patterns = workflow_outline.job_name_patterns(ending.join(case["workflow"]) + ending)
+                    read = {job: self.document(p) for job, p in patterns.items()}
+                    self.assertEqual(read, case["patterns"])
+                    self.assertEqual(list(read), list(case["patterns"]), "in the workflow's order")
 
-    def test_dispatch_inputs(self):
-        import workflow_outline
-        cases = {
-            "on: workflow_dispatch\n": False,
-            "on: [push, workflow_dispatch]\n": False,
-            "on:\n  - push\n  - workflow_dispatch\n": False,
-            "on:\n  push:\n  workflow_dispatch:\n": False,
-            "on:\n  workflow_dispatch: {}\n": False,
-            "on:\n  workflow_dispatch:\n    inputs: {}\n": False,
-            "on:\n  workflow_dispatch:\n    inputs:\n      full:\n        type: boolean\n": True,
-            "on:\n  workflow_dispatch: {inputs: {full: {type: boolean}}}\n": True,
-            "on: push\n": True,
-            "on:\n  push:\n": True,
-            "jobs:\n": True,
-        }
-        for text, expected in cases.items():
-            with self.subTest(text=text):
-                self.assertEqual(workflow_outline.dispatch_takes_inputs(text), expected)
+    def test_shown_names(self):
+        for case in self.JOB_NAMES["shows"]:
+            pattern = self.pattern(case["pattern"])
+            with self.subTest(case["pattern"]):
+                self.assertEqual([name for name in case["shown"] if not pattern.matches(name)], [])
+                self.assertEqual([name for name in case["other"] if pattern.matches(name)], [])
+
+    def test_job_results(self):
+        for case in self.JOB_NAMES["results"]:
+            with self.subTest(case["name"]):
+                patterns = {job: self.pattern(document) for job, document in case["patterns"].items()}
+                passed, ambiguous = acceptance.job_results(case["jobs"], patterns)
+                self.assertEqual(passed, case["passed"])
+                self.assertEqual(sorted(ambiguous), case["ambiguous"])
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ import zipfile
 
 import artifact
 import workflow_outline
+import workflow_values
 
 RECEIPT_VERSION = 2
 RECEIPT_FILE = "acceptance.json"
@@ -115,8 +116,15 @@ def history_jobs():
 
 
 def check_defined(path, names):
-    """Refuse a history-jobs ID the workflow at path does not define, which would leave every run red."""
-    defined = workflow_outline.job_name_patterns(Path(path).read_text(encoding="utf-8"))
+    """Refuse a history-jobs ID the workflow at path does not define, which would leave every run red.
+
+    A workflow that is not read whole may define an ID its outline does not
+    list: verify reports that instead, and reuses nothing.
+    """
+    text = workflow_outline.read_file(path)
+    if not workflow_outline.read_whole(workflow_outline.parse(text)):
+        return
+    defined = workflow_outline.job_name_patterns(text)
     unknown = [name for name in names if name not in defined]
     if unknown:
         raise ValueError(f"history-jobs names IDs {Path(path).name} does not define: " + ", ".join(unknown))
@@ -409,7 +417,7 @@ def green_run(api, workflow, sha, branch, repository, run_id, jobs=None):
              and (run.get("repository") or {}).get("full_name") == repository and str(run.get("id")) != run_id]
     if jobs is None:
         return next((run for run in trunk if run.get("conclusion") == "success"), None)
-    patterns = workflow_outline.job_name_patterns(Path(workflow).read_text(encoding="utf-8"))
+    patterns = workflow_outline.job_name_patterns(workflow_outline.read_file(workflow))
     for run in trunk:
         if run.get("status") != "completed":
             continue
@@ -571,6 +579,13 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         # green history is another workflow's, such as one that calls it on
         # every push.
         history = history or workflow
+        # Job names are read from the workflow whose runs are the evidence,
+        # and with history-jobs from the history workflow's too.
+        for path in dict.fromkeys([workflow] if history_job_ids is None else [history, workflow]):
+            outline = workflow_outline.parse(workflow_outline.read_file(path))
+            if not workflow_outline.read_whole(outline):
+                return Verdict(False, f"{Path(path).name} is not read whole (see Job names in the README), so no run of "
+                               "it is evidence for its jobs: nothing is reused")
         api = api or GitHub(env)
         # The push needs only the required jobs because every other job's
         # inputs are unchanged since the commit they were measured from, so
@@ -623,13 +638,13 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         check_receipt(receipt, run, repository, workflow)
         moved = validated_commit(api, receipt, run, source["sha"], before, head, source["tree"],
                                  tested if required is not None and selections is not None else None)
-        text = Path(workflow).read_text(encoding="utf-8")
+        text = workflow_outline.read_file(workflow)
         dispatched = run["event"] == "workflow_dispatch"
         staged = run["event"] == "push"
         # A dispatch's scope runs every job in full, unless the dispatch's
         # inputs narrow its jobs (an if: on an input, a reduced matrix),
         # which nothing outside the run can see.
-        if dispatched and workflow_outline.dispatch_takes_inputs(text):
+        if dispatched and workflow_values.dispatch_takes_inputs(text):
             return Verdict(False, f"{Path(workflow).name}'s workflow_dispatch takes inputs, which may narrow a dispatched "
                            f"run's jobs: {where} is not reused", green_base)
         passed, ambiguous = job_results(run_jobs(api, run), workflow_outline.job_name_patterns(text))
