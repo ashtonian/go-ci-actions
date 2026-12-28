@@ -3,6 +3,164 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.23.0
+
+- **acceptance, scope:** verify takes the scope's outputs as one input. `scope`
+  writes every output to a JSON file and returns its path as `outputs-file`;
+  verify's `scope` input reads `required` (the `jobs` output), `base`,
+  `selections`, `parent-selections` and the three `tested` values from it. It
+  is a file because an input reaches a step as one environment string, which
+  Linux caps at 128 KiB, and the selections of a workspace of a few hundred
+  packages outgrow that. **Consumers** can replace verify's `required`, `base`,
+  `selections`, `parent-selections` and `tested*` inputs with
+  `scope: ${{ steps.scope.outputs.outputs-file }}`, in the scope step's job, and
+  with it gain the reuse a `tested*` input they never passed allows, most of
+  all after another merge landed first. `required` set beside `scope` takes
+  the place of the file's `jobs`, for a workflow that narrows the jobs itself;
+  any of the other six set beside it fails the step, because the seven are one
+  measurement. A workflow that derives any of the six itself keeps passing
+  them all and leaves `scope` unset.
+- **scope:** a changed file selects every package that embeds it. A file
+  embedded from another package's directory selected only that package, a
+  file two packages embed selected one of them, and a deleted file was matched
+  against no embed pattern. Embed patterns are now read, tests' included, and
+  matched for removed files too, as Go's `path.Match` matches them
+  (`lib/pathmatch.cjs` is a port of it and carries Go's licence notice). A
+  `go-binaries` job is also selected by a source file beside its build's
+  sources that the build does not read now (one that was removed, or that a
+  build constraint the change added excludes), by a removed file it embedded,
+  and by the `default.pgo` beside a main package it builds. **Consumers** need
+  no change.
+- **scope:** job names are read as acceptance reads them. With CRLF line ends
+  the `history-jobs` reader took every job to show as its ID; a comment in the
+  first column ended the jobs mapping; quoted keys were not read. One fixture
+  now holds both readers to the same rules, with LF and CRLF line ends:
+  white space is a space or a tab, a byte order mark starts the file, a `---`
+  may start it and a `...` end it, and a quoted key, or one behind an anchor
+  or a tag, is decoded. A value takes the lines indented under its key, the
+  rest of a quoted, plain or block scalar or of a flow collection, so a
+  `name:` among them is no job's name; a quote or a bracket opens one only
+  where YAML starts a scalar there, behind an anchor too, and is text inside
+  a plain scalar (`{at: 5 o'clock}`). **Consumers** need no change.
+- **scope, acceptance:** a job whose mapping is not written as block entries
+  (`build: {runs-on: x}`, `deploy: *build`, or the same on the line below the
+  key), or whose `name` runs past its line, sits behind an anchor or a tag or
+  is written twice, is a job whose name is not read. So is one with an anchor
+  or a tag alone on a line directly under it. It could be any job's, so a
+  workflow that has another job reuses none. It was taken to show as its ID,
+  which a `name` inside the mapping makes wrong. **Consumers** whose
+  validation workflow has such a job write it as a block mapping with a
+  one-line `name` to keep reuse.
+- **scope, acceptance:** a `name`, or the ID of a job without one, that is
+  written without quotes and that YAML may read as a null, a boolean, a number
+  or a date (`name: ~`, `name: 1.10`, a job called `yes`) is a name that is
+  not read. So is an empty `name`, and the name of a job that has none and
+  holds a merge key (`<<:`). Each was read as the text written, which is not
+  what GitHub shows: a job with `name: ~` shows as its ID, so a job that
+  showed under that name could count for another. **Consumers** quote such a
+  name or ID (`name: "1.10"`, `"yes":`) to keep reuse.
+- **scope, acceptance:** a workflow that is not read whole is evidence for none
+  of its jobs. That is one that writes `jobs` or a job's ID twice or has a
+  merge key among its jobs' keys; one with a line the readers cannot place (an
+  explicit `? key`, a key that is an alias or a flow collection), or with a key
+  at its top level or among its jobs' keys that they do not decode; one whose
+  value starts with an indicator or holds an entry (`needs: - build`), or
+  whose scalar or flow collection starts below its key or dash after a comment
+  in the first column; one where a quote or a bracket is still open over a
+  line indented no deeper than its key,
+  which YAML parsers read as the rest of the value or refuse; one that holds
+  what only some parsers read as a line break (a carriage return that no line
+  feed follows, U+0085, U+2028, U+2029); or one that holds a second document.
+  Such a file may hold jobs the readers do not list, so verify reuses nothing
+  and says the file `is not read whole` before it asks GitHub anything, for the
+  `history-workflow` too when `history-jobs` is set, and `scope` takes no run
+  of it as green by `history-jobs` and warns the same. Neither refuses an ID
+  such a file does not list as one it does not define. Its jobs were read as if
+  the file were whole. **Consumers** need no change unless a validation
+  workflow is written that way: a closing bracket alone at its key's indent is
+  fine.
+- **acceptance:** whether `workflow_dispatch` takes inputs is read in
+  whichever YAML style the trigger is written. A flow mapping or an alias on
+  the line below the trigger was read as taking none. A trigger that is not
+  read (behind a tag, or in a file that is not read whole)
+  counts as taking inputs, so a dispatched run of that workflow is not reused.
+  **Consumers** need no change.
+- **acceptance:** the receipt is read with one request for its key instead of
+  listing and fetching every manifest of the run, and `download-artifact` with
+  a `name` fetches only that name's manifests. A run has no receipt when the
+  store answers that the key does not exist, or when the receipt it holds has
+  expired; any other answer is evidence unavailable: a missing bucket, or an
+  answer cut short mid-body on every attempt. **Consumers** need no change.
+- **scope, already-passed:** a GitHub API request that fails in transit, times
+  out or is answered 429, 500, 502, 503 or 504 is made up to three times before
+  the run falls back to checking everything. **Consumers** need no change.
+- **runner-labels:** a `workflows` directory that is missing or holds no
+  workflow file fails the step; it passed with `checked=true`. **Consumers**
+  with a wrong `workflows` path now see the failure.
+- **runner-labels:** a label is found in whichever YAML style it is written.
+  `lib/workflow_values.py` reads what a workflow's entries hold, in place of
+  patterns over single lines, which missed a flow-style matrix or `include`, a
+  list over several lines after its first, and a value on the line below its
+  key. They also took for a label the header of a block scalar (`>-`), the
+  first line of a quoted expression that runs on, a matrix value that is a
+  mapping, an anchor with its value (`&pool arc-x`), an alias (`*pool`), and
+  an expression item of a list (`[self-hosted, "${{ matrix.arch }}"]`), each
+  of which failed the check. A matrix property is followed along its path
+  (`matrix.os.runner`) and matches its key whatever the case, as GitHub's
+  expressions do. A label built around an expression
+  (`arc-${{ matrix.size }}`) names no label and is not checked; it failed
+  unless `allow` matched its text. **Consumers** can drop an `allow` pattern
+  that was there for one of these.
+- **runner-labels:** an expression is parsed as GitHub parses it
+  (`lib/expression_syntax.py`), and names each string literal and matrix
+  property it may evaluate to: either side of `||`, the last operand of `&&`,
+  each value and the default of `case`, inside grouping brackets or not. The
+  text either side of a literal decided whether it counted, and every
+  `matrix.KEY` in an expression did, so
+  `matrix.os == 'linux' && 'arc-x' || 'macos-latest'` failed the check on
+  every value of `os`, `matrix.arm && 'arc-arm64' || 'arc-amd64'` on `true`
+  and `false`, `format('arc-{0}', matrix.size)` on every size and
+  `hashFiles('go.mod')` on `go.mod`. `matrix['KEY']` is read as `matrix.KEY`,
+  `matrix.KEY[0]` as that item of a list, where every item counted, and a
+  property called `matrix` of another context
+  (`needs.plan.outputs.matrix.runner`) is none of the matrix's. An empty
+  literal (`vars.RUNNER || ''`) names no label; it failed the check. A value
+  with an expression GitHub reads as none is a place not read. **Consumers**
+  can drop an `allow` pattern that was there for such values.
+- **runner-labels:** JSON is read where a workflow passes labels as JSON.
+  `fromJSON` gives what its argument may evaluate to, read as the JSON it
+  holds: a literal (`fromJSON(vars.RUNNER || '"arc-a"')`), which failed the
+  check as the label `"arc-a"`, or a matrix value (`fromJSON(matrix.runner)`),
+  also where it makes a matrix, an axis or an `include`. A `runner` input given
+  a literal or a matrix value is read as the string it is, so one that holds
+  JSON names the JSON's labels. Outside `fromJSON` a string given to `runs-on`
+  is one label, as GitHub takes it: `vars.RUNNER || '["arc-a"]'` named `arc-a`
+  and now names `["arc-a"]`, which no runner carries. What an index takes from
+  a `fromJSON` result (`fromJSON('["arc-a","arc-b"]')[0]`) is not followed;
+  every item of the literal counted. **Consumers** with a JSON literal outside
+  `fromJSON` in a `runs-on` wrap it in `fromJSON`, as the job needs.
+- **runner-labels:** a place that holds YAML or an expression the check does
+  not read (a tag, a merge key, a key written twice, an alias with no anchor
+  above it, the jobs of a file not read whole, an expression GitHub reads as
+  none) gets a warning annotation that names the job or input, or `jobs` or the
+  workflow where none of it is read, and the labels named there are not
+  checked. The step's summary counts such places, and the step still fails on a
+  label it does read. An alias with no anchor failed the check as the label
+  `*name`. **Consumers** need no change; the README's Runner labels section
+  lists what is not read.
+- **upload-artifact, download-artifact, artifact-setup:** `CI_ARTIFACT_BUCKET`
+  set in the job is used when the `bucket` input is not, as the configuration
+  table says; the input's default hid it. An `endpoint` or `bucket` input of
+  an upload or download step, or the `endpoint` input of an acceptance step,
+  now applies to that step alone, and only `artifact-setup` configures the
+  job's later steps and exports `CI_ARTIFACT_TOOL`, as its page says. A
+  response cut short mid-body, chunked or shorter than the `Content-Length`
+  it declares, is retried like a failed connection, the error document of a
+  404 included. **Consumers** that set
+  either input on one step and relied on later steps inheriting it, or read
+  `CI_ARTIFACT_TOOL` after an upload or download alone, set the input on
+  `artifact-setup` or in the job's `env`, and run `artifact-setup` first.
+
 ## v1.22.0
 
 - **release-please:** the `first-parent` plugin takes `entries`. With
