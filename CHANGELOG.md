@@ -315,7 +315,7 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   ([googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),
   unmerged). `check-config` checks a repository's
   release-please configuration and the files a release moves before a release
-  depends on them. See [docs/release-please.md](docs/release-please.md).
+  depends on them. See [docs/release-please.md](docs/release-please/README.md).
 - **private-references:** a new action that fails when a tracked file names
   private code, by patterns kept in a secret, reporting `path:line` or a
   path's position and never the pattern or the text it matched.

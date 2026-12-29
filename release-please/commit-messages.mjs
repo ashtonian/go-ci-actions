@@ -1,7 +1,7 @@
 // What release-please leaves out of the release notes when it reads a commit
 // message, and the Release-As footer it refuses: the rules the pull-request
 // check (check-commits.mjs) fails on and the release job warns about.
-// docs/release-please.md describes each rule.
+// docs/release-please/release-notes.md describes each rule.
 import { execFileSync } from 'node:child_process';
 import { commitOverride, revertsWithin } from './first-parent.mjs';
 import { conventionalCommitsParser, parseConventionalCommits, Version } from './upstream.mjs';

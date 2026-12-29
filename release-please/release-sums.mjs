@@ -1,4 +1,4 @@
-// The go.work.sum lines a release requires (docs/release-please.md,
+// The go.work.sum lines a release requires (docs/release-please/releasing.md,
 // "go.work.sum"), and the checks that a release PR's merge holds them before
 // it happens and that its release commit holds them after. It imports nothing of release-please, so
 // the release commit checks run with Node.js and git alone.

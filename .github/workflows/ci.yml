@@ -51,6 +51,7 @@ jobs:
               "npm-registry": ["npm-registry/**", "lib/policy.cjs"],
               "release-please": ["release-please/**", "lib/policy.cjs"],
               "expressions": ["expressions/**", "lib/expressions.py", "test/expressions_test.py", "lib/policy.cjs"],
+              "docs": ["**/*.md", "**/*.mjs", "test/docs.test.cjs"],
               "test-results": ["action.yml", "_test-inputs/**", "lib/mtimes.cjs", "lib/policy.cjs", "fixtures/**"]
             }
           shared: |
@@ -819,8 +820,23 @@ jobs:
         working-directory: expressions
       - name: The Python client
         run: python3 -m unittest discover -s test -p expressions_test.py
+  # The documentation check for a change smoke is not selected by: a page, or
+  # a release-please module that names one. Smoke runs it with the rest.
+  docs:
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"docs"')
+    runs-on: arc-go-ci-actions
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: node --test test/docs.test.cjs
   accepted:
-    needs: [scope, smoke, verify, npm-registry, test-results, release-please, expressions]
+    needs: [scope, smoke, verify, npm-registry, test-results, release-please, expressions, docs]
     if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.scope.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: arc-go-ci-actions
     timeout-minutes: 5

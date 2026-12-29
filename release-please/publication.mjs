@@ -1,5 +1,5 @@
 // Which release of a path a push's run of the release workflow publishes to
-// npm (docs/release-please.md, "Publication"). npm provenance
+// npm (docs/release-please/releasing.md, "Publication"). npm provenance
 // attests the run's own commit, so a run publishes the release tagged at its
 // commit, whichever run's release-please job created the tag. A release
 // tagged at a commit the push brought before its head has no run of its own;
@@ -143,7 +143,7 @@ export const WORKFLOW_FILE = /^[\w.-]+\.ya?ml$/;
 
 // How a refused release is published: a dispatch of the release workflow at
 // the tag, whose run's commit is the release's. The workflow takes the
-// dispatch inputs tag and publish (docs/release-please.md, "Publication").
+// dispatch inputs tag and publish (docs/release-please/releasing.md, "Publication").
 export const howToPublish = (tag, repository, workflow) => `Publish it with ${publishDispatch(tag, repository, workflow)}`;
 const publishDispatch = (tag, repository, workflow) => `gh workflow run ${workflow} -R ${repository} --ref ${tag} -f tag=${tag} -f publish=true, `
   + 'which publishes it from its tag';

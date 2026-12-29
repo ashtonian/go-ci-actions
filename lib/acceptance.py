@@ -584,7 +584,7 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         for path in dict.fromkeys([workflow] if history_job_ids is None else [history, workflow]):
             outline = workflow_outline.parse(workflow_outline.read_file(path))
             if not workflow_outline.read_whole(outline):
-                return Verdict(False, f"{Path(path).name} is not read whole (see Job names in the README), so no run of "
+                return Verdict(False, f"{Path(path).name} is not read whole (see Job names in docs/acceptance.md), so no run of "
                                "it is evidence for its jobs: nothing is reused")
         api = api or GitHub(env)
         # The push needs only the required jobs because every other job's

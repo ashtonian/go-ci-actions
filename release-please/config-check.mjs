@@ -1,6 +1,6 @@
 // What the release-please action needs of a repository's release-please
 // configuration, checked over the repository's files before a release
-// depends on it (docs/release-please.md, "Configuration"). Each check returns
+// depends on it (docs/release-please/configuration.md). Each check returns
 // findings, one line each naming the file and what to change; none means the
 // configuration holds.
 import { createHash } from 'node:crypto';

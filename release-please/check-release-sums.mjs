@@ -1,5 +1,5 @@
 // Checks the go.mod checksums a release requires in go.work.sum
-// (docs/release-please.md, "go.work.sum"): the release PR's merge before it
+// (docs/release-please/releasing.md, "go.work.sum"): the release PR's merge before it
 // happens, from the release PR workflow and release-merge.mjs, and release
 // commits' after release-please runs, from the release workflow.
 //

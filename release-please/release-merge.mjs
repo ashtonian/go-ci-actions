@@ -45,7 +45,7 @@ import { checkReleasePullRequest, releasePullRequestOptions, releasePullRequestV
 import { incompleteRuns } from './runs.mjs';
 
 // Where an Operations entry of the release-please action's docs says what to do.
-const LEFT_UNMERGED = 'follow "Release PR left unmerged" in docs/release-please.md\'s Operations';
+const LEFT_UNMERGED = 'follow "Release PR left unmerged" in docs/release-please/operations.md';
 
 // The branches merges wait for CI on, release-merge/<release PR number>: the
 // repository's CI workflow runs on a push to release-merge/**.

@@ -243,7 +243,7 @@ async function main() {
   const undefinedIds = notDefined(historyText, historyIds);
   if (undefinedIds.length) throw new Error('history-jobs names IDs ' + workflow + ' does not define: ' + undefinedIds.join(', '));
   if (historyIds.length && !workflowReadWhole(historyText)) {
-    console.log('::warning::' + workflow + ' is not read whole (see Job names in the README), so history-jobs takes no run of it as green');
+    console.log('::warning::' + workflow + ' is not read whole (see Job names in docs/acceptance.md), so history-jobs takes no run of it as green');
   }
   const byJobs = file => historyIds.length > 0 && file === workflow;
   const isGreen = async (file, run) => {

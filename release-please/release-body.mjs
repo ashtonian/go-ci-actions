@@ -85,7 +85,7 @@ export function renderReleaseBody() {
     return back === undefined || back.notes !== release.notes.trim();
   });
   if (lost.length > 0) {
-    throw new Error(`release PR body does not read back: ${lost.map(key).join(', ')} would be lost or changed; see docs/release-please.md in the release-please action`);
+    throw new Error(`release PR body does not read back: ${lost.map(key).join(', ')} would be lost or changed; see docs/release-please/release-notes.md in the release-please action`);
   }
   return body;
 }

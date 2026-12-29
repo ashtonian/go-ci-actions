@@ -1,6 +1,6 @@
 // A Go repository whose root module releases in one linked-versions group
 // with the modules below it: the root tagged v<version>, each module below it
-// <dir>/v<version>, configured as docs/release-please.md's "A root module in
+// <dir>/v<version>, configured as docs/release-please/configuration.md's "A root module in
 // a linked group" shows. The root is tagged without its component, so the
 // group finds it by the component its config sets.
 export const ROOT_GROUP_CONFIG_FILE = 'release-please-config.json';

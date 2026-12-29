@@ -84,8 +84,8 @@ python3 "$CI_ARTIFACT_TOOL" download --run-id "$SOURCE_RUN_ID" \
 
 `list` returns verified manifest identities. Consumers still verify the producing
 workflow, source/tree, run attempt and job conclusions through GitHub; possession
-of an archive does not prove a passing check. The `acceptance` action (README,
-Push acceptance) is such a consumer, for pull request validation receipts.
+of an archive does not prove a passing check. The `acceptance` action ([Push
+acceptance](acceptance.md)) is such a consumer, for pull request validation receipts.
 `gh run download` does not retrieve SeaweedFS artifacts. Outside Actions,
 operators use the deployment's authenticated S3 access and the summary's object
 URI; the workflow token itself is short lived and is never published.

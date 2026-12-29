@@ -1,5 +1,5 @@
 // Whether CI passed on a merge release-merge.mjs staged, read from GitHub's
-// API (docs/release-please.md, "CI on the staged merge"): the CI workflow's
+// API (docs/release-please/releasing.md, "CI on the staged merge"): the CI workflow's
 // run on that commit, and every status check a push to the target branch
 // must have passed. The staged merge is the commit that lands, so its checks
 // are the release's, and a branch that requires them takes its push.

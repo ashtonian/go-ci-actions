@@ -1020,7 +1020,7 @@ class NamedJobTests(Harness):
                 (reused, reason), api = self.verify()
                 self.assertFalse(reused, reason)
                 self.assertIsNone(self.verdict.remaining)
-                self.assertEqual(reason, "ci.yml is not read whole (see Job names in the README), so no run of it is "
+                self.assertEqual(reason, "ci.yml is not read whole (see Job names in docs/acceptance.md), so no run of it is "
                                          "evidence for its jobs: nothing is reused")
                 self.assertEqual(api.calls, [], "decided from the checkout")
 
@@ -1055,7 +1055,7 @@ class HistoryJobsTests(Harness):
         (reused, reason), api = self.judge({}, [("ci / lint", "success"), ("ci / test (go 1.25)", "success")])
         self.assertFalse(reused, reason)
         self.assertIsNone(self.verdict.green_base)
-        self.assertEqual(reason, "trunk.yml is not read whole (see Job names in the README), so no run of it is "
+        self.assertEqual(reason, "trunk.yml is not read whole (see Job names in docs/acceptance.md), so no run of it is "
                                  "evidence for its jobs: nothing is reused")
         self.assertEqual(api.calls, [])
         # An ID the outline does not list may be the hidden job's: it is not refused.

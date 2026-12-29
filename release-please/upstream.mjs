@@ -1,8 +1,8 @@
 // Everything this engine takes from release-please: its public API, the
 // internals it reaches under build/src, the parser it resolves through the
-// package, and the methods it replaces. No other module here names the
+// package, and the replacing of its methods. No other module here names the
 // package (upstream.test.mjs), so what a new release-please must still
-// provide is this file's list.
+// export is this file's list.
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { VERSION } from 'release-please';
