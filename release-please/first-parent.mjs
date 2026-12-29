@@ -1,6 +1,6 @@
 // First-parent release notes: a pull request merged with a merge commit
 // counts once, as its merge, though its branch commits are conventional too.
-// docs/release-please.md describes each rule.
+// docs/release-please/release-notes.md describes each rule.
 import { execFileSync } from 'node:child_process';
 import { fileVersions } from './file-versions.mjs';
 import { DEFAULT_MANIFEST_FILE } from './release-files.mjs';

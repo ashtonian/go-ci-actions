@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parseConventionalCommits } from 'release-please/build/src/commit.js';
-import { DefaultChangelogNotes } from 'release-please/build/src/changelog-notes/default.js';
-import { PullRequestBody } from 'release-please/build/src/util/pull-request-body.js';
-import { Version } from 'release-please/build/src/version.js';
 import { escapeNotes, installReleaseBody, parseReleaseBody, releaseSections } from './release-body.mjs';
+import { DefaultChangelogNotes, parseConventionalCommits, PullRequestBody, stockParseBody, Version } from './upstream.mjs';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
 
-// stockParse is release-please's own reading, taken before installReleaseBody
-// replaces it.
-const stockParse = PullRequestBody.parse;
 installReleaseBody();
 
 const release = (component, version, notes) => ({ component, version: Version.parse(version), notes });
@@ -27,7 +21,7 @@ const swallowing = [
 test("release-please's own reading drops a release after a tag-like word", () => {
   // Pins googleapis/release-please#2952: when this fails, the upstream parse
   // reads every release and release-body.mjs can go.
-  assert.deepEqual(components(stockParse.call(PullRequestBody, body(swallowing), quiet)), ['quarry@0.18.0', 'httpx@0.5.0']);
+  assert.deepEqual(components(stockParseBody(body(swallowing), quiet)), ['quarry@0.18.0', 'httpx@0.5.0']);
 });
 
 test('every release reads back, its notes as written', () => {

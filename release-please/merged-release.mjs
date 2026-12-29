@@ -5,9 +5,9 @@
 // or two after the push lands (1.5 to 2.5 s over 12 pushes, #588), so the run
 // the push starts can list merged pull requests before then. These wait for it.
 import { execFileSync } from 'node:child_process';
-import { DEFAULT_LABELS } from 'release-please/build/src/manifest.js';
 import { HttpError } from './github-api.mjs';
 import { DEFAULT_CONFIG_FILE } from './release-files.mjs';
+import { DEFAULT_LABELS } from './upstream.mjs';
 
 // The labels release-please finds a merged release PR by, and so tags it
 // only with: the label of configFile at ref, split as release-please splits

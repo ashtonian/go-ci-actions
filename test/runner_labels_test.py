@@ -507,9 +507,9 @@ class LabelTests(Workflows):
         self.assertEqual(code, 0, out)
         self.assertEqual(out.splitlines(), [
             f"::warning file={self.root / 'ci.yml'},line=3::job `build` holds YAML or an expression this does not read, so the runner labels "
-            "named there are not checked (see Runner labels in the README)",
+            "named there are not checked (see docs/runner-labels.md)",
             f"::warning file={self.root / 'two.yml'},line=1::the workflow holds YAML or an expression this does not read, so the runner labels "
-            "named there are not checked (see Runner labels in the README)",
+            "named there are not checked (see docs/runner-labels.md)",
             "runner labels: 2 workflow(s), 1 label(s), 0 problem(s), 2 place(s) not read",
         ])
         (self.root / "ci.yml").write_text("jobs:\n  build:\n    runs-on: [arc-gone, *nothing]\n")
@@ -527,7 +527,7 @@ class LabelTests(Workflows):
         self.assertEqual(code, 0, out)
         self.assertEqual(out.splitlines(), [
             f"::warning file={self.root / 'ci.yml'},line=1::the workflow holds YAML or an expression this does not read, so the runner labels "
-            "named there are not checked (see Runner labels in the README)",
+            "named there are not checked (see docs/runner-labels.md)",
             "runner labels: 1 workflow(s), 1 label(s), 0 problem(s), 1 place(s) not read",
         ])
 

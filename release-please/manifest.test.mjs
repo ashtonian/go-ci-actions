@@ -4,14 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { setLogger } from 'release-please';
-import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
-import { Version } from 'release-please/build/src/version.js';
 import { treeGitHub } from './config-check.mjs';
 import { readHistory } from './first-parent.mjs';
 import { parseGoMod, parseGoWork } from './gomod.mjs';
 import { runnerManifest } from './manifest.mjs';
 import { ROOT_GROUP_CONFIG_FILE, ROOT_GROUP_MANIFEST_FILE, ROOT_GROUP_MODULES, rootGroupFiles } from './root-group-fixture.mjs';
+import { mergeUpdates, replaceMethods, setLogger, Version } from './upstream.mjs';
 import { WORKSPACE_FILES, workspaceFile as tree } from './workspace-fixture.mjs';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
@@ -28,8 +26,8 @@ const RELEASE_PR = { headBranchName: 'release-please--branches--main', baseBranc
 function repository(manifest, commits, unreleased) {
   const updated = [];
   const github = treeGitHub(tree, { tracked: WORKSPACE_FILES, released, unreleased, commits, strategies: () => manifest().getStrategiesByPath() });
-  Object.assign(github, {
-    updated,
+  github.updated = updated;
+  replaceMethods(github, {
     async updatePullRequest(number, releasePullRequest) {
       updated.push({ number, title: releasePullRequest.title.toString() });
       return { ...RELEASE_PR, number };

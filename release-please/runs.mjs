@@ -4,8 +4,7 @@
 // selects the release from the tags, so a run whose selection is still to
 // come publishes a release another run tagged; one whose release-please or
 // release-sums job did not pass, whose sdk-release job selected nothing, or
-// that completed without publishing never does (docs/release-please.md,
-// "Operations").
+// that completed without publishing never does (docs/release-please/operations.md).
 
 import { githubApi } from './github-api.mjs';
 

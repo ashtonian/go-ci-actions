@@ -48,7 +48,7 @@ async function main() {
   try {
     selected = publication(args.checkout, { path: args.path, remote: args.remote, tagged: args.tagged, manifestFile: args['manifest-file'], ...args.pushed });
   } catch (err) {
-    if (err instanceof PushOutsideHistory) throw new Error(`${err.message}; publish each ${args.path} release the push brought from its tag (docs/release-please.md, "Publication")`);
+    if (err instanceof PushOutsideHistory) throw new Error(`${err.message}; publish each ${args.path} release the push brought from its tag (docs/release-please/releasing.md, "Publication")`);
     throw err;
   }
   const { head, tag, refused, earlier, later } = selected;

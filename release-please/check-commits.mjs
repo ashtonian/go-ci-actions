@@ -11,7 +11,7 @@ import { docsUrl } from './docs-link.mjs';
 import { annotation } from './outputs.mjs';
 
 // Where the rules each finding breaks are described.
-const RULES = docsUrl('commit-messages');
+const RULES = docsUrl('release-notes', 'commit-messages');
 
 function parseOptions() {
   const { values } = parseArgs({

@@ -435,7 +435,7 @@ def problems(workflows, carried, allow):
             at = max(line, 1)
             if label is UNREAD:
                 unread.append((path, at, f"{where} holds YAML or an expression this does not read, so the runner labels "
-                                         "named there are not checked (see Runner labels in the README)"))
+                                         "named there are not checked (see docs/runner-labels.md)"))
             elif label not in valid and not any(fnmatch.fnmatchcase(label, pattern) for pattern in patterns):
                 found.append((path, at, f"{where} names runner label `{label}`, which no runner of this "
                                         "repository carries: the job would wait until cancelled"))

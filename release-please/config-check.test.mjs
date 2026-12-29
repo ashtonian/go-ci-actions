@@ -5,11 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { setLogger } from 'release-please';
-import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
-import { Generic } from 'release-please/build/src/updaters/generic.js';
 import { checkConfig, checkExtraFile, checkLinkedVersions, checkReplacements, extraFileUpdates, loadManifest, simulateRelease } from './config-check.mjs';
 import { ROOT_GROUP_CONFIG, ROOT_GROUP_MODULES, rootGroupFiles } from './root-group-fixture.mjs';
+import { Generic, mergeUpdates, setLogger } from './upstream.mjs';
 import { WORKSPACE_FILES, WORKSPACE_GO_MODS, workspaceFile } from './workspace-fixture.mjs';
 
 setLogger({ debug() {}, info() {}, warn() {}, error() {}, trace() {} });

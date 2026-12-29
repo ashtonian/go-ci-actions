@@ -652,7 +652,7 @@ test('packaged action takes no run of a history workflow it does not read whole 
   }});
   assert.equal(outputs.full, 'true');
   assert.equal(outputs.base, '');
-  assert.match(stdout, /::warning::release\.yml is not read whole \(see Job names in the README\), so history-jobs takes no run of it as green\n/);
+  assert.match(stdout, /::warning::release\.yml is not read whole \(see Job names in docs\/acceptance\.md\), so history-jobs takes no run of it as green\n/);
   // An ID the reader does not list may be the hidden job's: it is not refused.
   const unlisted = await runScope(t, repo, {event: 'push', payload: {}, inputs: {...inputs, 'INPUT_HISTORY-JOBS': 'ci\nhidden\n'}, routes: {
     '/repos/o/r/actions/workflows/release.yml/runs': {workflow_runs: [pipelineRun({head_sha: repo.base})]},

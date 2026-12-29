@@ -9,11 +9,7 @@
 // (googleapis/release-please#2952, #2899, #2801, #2884). The body is
 // release-please's own rendering, one section a release, so it is read here
 // by its lines and each release's notes are kept exactly as written.
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
-const { PullRequestBody } = require('release-please/build/src/util/pull-request-body.js');
-const { Version } = require('release-please/build/src/version.js');
+import { PullRequestBody, replacePullRequestBody, stockParseBody, stockRenderBody, Version } from './upstream.mjs';
 
 const DELIMITER = '---';
 const SECTION = /^<details><summary>(?<summary>.*)<\/summary>$/;
@@ -21,9 +17,6 @@ const CLOSE = '</details>';
 // release-please's own summary patterns (util/pull-request-body.js).
 const SUMMARY = /^(?<component>.*[^:]):? (?<version>\d+\.\d+\.\d+.*)$/;
 const COMPONENTLESS = /^(?<version>\d+\.\d+\.\d+.*)$/;
-
-const stockParse = PullRequestBody.parse;
-const stockToString = PullRequestBody.prototype.toString;
 
 // releaseSections splits a body as release-please's splitBody does and reads
 // each <details> section of its content: a section runs from its header to
@@ -64,7 +57,7 @@ export function releaseSections(body) {
 // release data, with each release's notes verbatim.
 export function parseReleaseBody(body, logger) {
   const parts = releaseSections(body);
-  if (parts === undefined || parts.sections.length === 0) return stockParse.call(PullRequestBody, body, logger);
+  if (parts === undefined || parts.sections.length === 0) return stockParseBody(body, logger);
   const data = [];
   for (const { summary, notes } of parts.sections) {
     const named = summary.match(SUMMARY);
@@ -83,7 +76,7 @@ export function parseReleaseBody(body, logger) {
 // renders would not read back as the same releases: a release PR whose body
 // loses a release would merge without tagging it.
 export function renderReleaseBody() {
-  const body = stockToString.call(this);
+  const body = stockRenderBody(this);
   if (!this.useComponents) return body;
   const read = parseReleaseBody(body).releaseData;
   const key = release => `${release.component ?? ''}@${release.version?.toString()}`;
@@ -92,7 +85,7 @@ export function renderReleaseBody() {
     return back === undefined || back.notes !== release.notes.trim();
   });
   if (lost.length > 0) {
-    throw new Error(`release PR body does not read back: ${lost.map(key).join(', ')} would be lost or changed; see docs/release-please.md in the release-please action`);
+    throw new Error(`release PR body does not read back: ${lost.map(key).join(', ')} would be lost or changed; see docs/release-please/release-notes.md in the release-please action`);
   }
   return body;
 }
@@ -101,8 +94,7 @@ export function renderReleaseBody() {
 // reads, the merged release PR's included, go through parseReleaseBody and
 // renderReleaseBody. It is idempotent.
 export function installReleaseBody() {
-  PullRequestBody.parse = parseReleaseBody;
-  PullRequestBody.prototype.toString = renderReleaseBody;
+  replacePullRequestBody({ parse: parseReleaseBody, render: renderReleaseBody });
 }
 
 // escapeNotes escapes the BREAKING CHANGE notes of commits as release-please

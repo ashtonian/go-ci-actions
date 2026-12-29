@@ -1,0 +1,16 @@
+{
+  "name": "go-ci-actions-expressions",
+  "private": true,
+  "description": "GitHub's expression evaluator behind a line protocol, for workflow tests that decide job gates",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@actions/expressions": "0.3.62"
+  },
+  "license": "MIT"
+}

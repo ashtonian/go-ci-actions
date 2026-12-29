@@ -1,17 +1,10 @@
 // What release-please leaves out of the release notes when it reads a commit
 // message, and the Release-As footer it refuses: the rules the pull-request
 // check (check-commits.mjs) fails on and the release job warns about.
-// docs/release-please.md describes each rule.
+// docs/release-please/release-notes.md describes each rule.
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
-import { parseConventionalCommits } from 'release-please/build/src/commit.js';
-import { Version } from 'release-please/build/src/version.js';
 import { commitOverride, revertsWithin } from './first-parent.mjs';
-
-// parseConventionalCommits logs a parse error at debug level and keeps no
-// syntax tree, so each entry goes through the parser it calls, resolved from
-// release-please itself.
-const parser = createRequire(import.meta.resolve('release-please/build/src/commit.js'))('@conventional-commits/parser');
+import { conventionalCommitsParser, parseConventionalCommits, Version } from './upstream.mjs';
 
 // release-please's splitMessages (build/src/commit.js), which it does not
 // export: each BEGIN_NESTED_COMMIT … END_NESTED_COMMIT block is an entry, and
@@ -40,16 +33,18 @@ function indentUnclosedScopes(text) {
   return lines.join('\n');
 }
 
-// parse returns the parser's syntax tree of text as release-please reads it,
+// parseConventionalCommits logs a parse error at debug level and keeps no
+// syntax tree, so each entry goes through the parser it calls. parse returns
+// that parser's syntax tree of text as release-please reads it,
 // indented when the first parse throws, and throws what release-please would:
 // the second parse's error when there was a line to indent.
 function parse(text) {
   try {
-    return parser.parser(text);
+    return conventionalCommitsParser.parser(text);
   } catch (err) {
     const indented = indentUnclosedScopes(text);
     if (indented === text) throw err;
-    return parser.parser(indented);
+    return conventionalCommitsParser.parser(indented);
   }
 }
 

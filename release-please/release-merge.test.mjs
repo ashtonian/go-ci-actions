@@ -270,7 +270,7 @@ test('a push that lands on the merge leaves it merged, or unmerged and named', a
       assert.equal(run.status, 2, run.stdout + run.stderr);
       assert.deepEqual([shown.state, shown.merged], ['closed', false]);
       assert.equal(fixture.remoteRef(RELEASE_REF), '');
-      assert.ok(run.stderr.endsWith(`release-merge failed: GitHub has shown release PR #${PULL_NUMBER} closed unmerged for 1 s since its merge ${merge} landed on main. The release is on main as ${merge}, and release-please tags it only once GitHub shows a release PR merged with it, but main is at ${after} now: another push landed on the merge, and a merge onto it would release that push's commits under the release PR's notes. Merge nothing else and follow "Release PR left unmerged" in docs/release-please.md's Operations: read gh pr view ${PULL_NUMBER} -R ${REPOSITORY} --json state,mergeCommit\n`), run.stderr);
+      assert.ok(run.stderr.endsWith(`release-merge failed: GitHub has shown release PR #${PULL_NUMBER} closed unmerged for 1 s since its merge ${merge} landed on main. The release is on main as ${merge}, and release-please tags it only once GitHub shows a release PR merged with it, but main is at ${after} now: another push landed on the merge, and a merge onto it would release that push's commits under the release PR's notes. Merge nothing else and follow "Release PR left unmerged" in docs/release-please/operations.md: read gh pr view ${PULL_NUMBER} -R ${REPOSITORY} --json state,mergeCommit\n`), run.stderr);
       assert.deepEqual(await fixture.writes(), []);
     });
   }
@@ -293,7 +293,7 @@ test('a new release PR GitHub refuses leaves the release named', async t => {
   const moved = fixture.remoteRef(RELEASE_REF);
   assert.deepEqual(fixture.parents(moved), [head]);
   assert.equal(fixture.treeOf(moved), fixture.treeOf(merge));
-  assert.match(run.stderr, new RegExp(`but POST http://127\\.0\\.0\\.1:\\d+/repos/${REPOSITORY}/pulls: HTTP 403: Resource not accessible by personal access token\\. Merge nothing else and follow "Release PR left unmerged" in docs/release-please\\.md's Operations: read gh pr view ${PULL_NUMBER} -R ${REPOSITORY} --json state,mergeCommit\\n$`));
+  assert.match(run.stderr, new RegExp(`but POST http://127\\.0\\.0\\.1:\\d+/repos/${REPOSITORY}/pulls: HTTP 403: Resource not accessible by personal access token\\. Merge nothing else and follow "Release PR left unmerged" in docs/release-please/operations\\.md: read gh pr view ${PULL_NUMBER} -R ${REPOSITORY} --json state,mergeCommit\\n$`));
   assert.deepEqual(await fixture.writes(), [`POST /repos/${REPOSITORY}/pulls`]);
 });
 
@@ -359,7 +359,7 @@ test('a release PR rebuilt as the merge lands is merged at the rebuild, or left 
       assert.equal(run.status, 2, run.stdout + run.stderr);
       assert.equal(main, merge);
       assert.deepEqual([shown.state, shown.merged], ['open', false]);
-      assert.ok(run.stderr.endsWith(`release-merge failed: ${stuck}. The release is on main as ${merge}, and release-please tags it only once GitHub shows a release PR merged with it, but ${rebuilt} does not hold the merge's tree, so a merge of it would not release what ${merge} does. Merge nothing else and follow "Release PR left unmerged" in docs/release-please.md's Operations: read gh pr view ${PULL_NUMBER} -R ${REPOSITORY} --json state,mergeCommit\n`), run.stderr);
+      assert.ok(run.stderr.endsWith(`release-merge failed: ${stuck}. The release is on main as ${merge}, and release-please tags it only once GitHub shows a release PR merged with it, but ${rebuilt} does not hold the merge's tree, so a merge of it would not release what ${merge} does. Merge nothing else and follow "Release PR left unmerged" in docs/release-please/operations.md: read gh pr view ${PULL_NUMBER} -R ${REPOSITORY} --json state,mergeCommit\n`), run.stderr);
     });
   }
 });

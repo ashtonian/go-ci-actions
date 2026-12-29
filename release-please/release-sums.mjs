@@ -1,4 +1,4 @@
-// The go.work.sum lines a release requires (docs/release-please.md,
+// The go.work.sum lines a release requires (docs/release-please/releasing.md,
 // "go.work.sum"), and the checks that a release PR's merge holds them before
 // it happens and that its release commit holds them after. It imports nothing of release-please, so
 // the release commit checks run with Node.js and git alone.
@@ -296,7 +296,7 @@ export const RELEASE_PLEASE_AUTHOR_VARIABLE = 'RELEASE_PLEASE_AUTHOR';
 // release-please releases. Only it loads release-please, which names the one
 // release PR of a manifest by its target branch.
 export async function releasePullRequestOptions({ api, repository, remote = 'origin', branch, manifestFile = DEFAULT_MANIFEST_FILE, env }) {
-  const { BranchName } = await import('release-please/build/src/util/branch-name.js');
+  const { BranchName } = await import('./upstream.mjs');
   const { account, source } = await releasePleaseAuthor(api, repository, env);
   const target = branch ?? (await defaultBranch(api, repository));
   return {

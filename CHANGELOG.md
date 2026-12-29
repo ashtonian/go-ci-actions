@@ -3,6 +3,77 @@
 Releases are signed tags on merge commits of `main`. Pin the full commit SHA
 with the tag as a comment (`@<sha> # vX.Y.Z`).
 
+## v1.24.0
+
+- **private-modules:** a new action gives the rest of a job read access to
+  private Go module repositories. It mints a GitHub App installation token
+  limited to reading the listed repositories' contents
+  (`actions/create-github-app-token` v3.5.0) and has git send it to those
+  repositories' URLs alone, through configuration in the job's environment:
+  nothing is written to the runner's git configuration, and the token is
+  revoked when the job ends. It also turns off the maintenance git starts
+  after a fetch, which fails the go command's next fetch of the same module
+  (`shallow file has changed since we read it`). The step fails when the job's
+  `GOPRIVATE` does not cover a listed repository, since the go command would
+  then ask the public proxy and checksum database for it. A `token` input
+  serves a run Dependabot starts, which sees no repository secret.
+  **Consumers** that configure git for private modules in a workflow or a
+  local action can call this instead, with `GOPRIVATE` in the workflow's
+  top-level `env` ([docs/private-modules.md](docs/private-modules.md)).
+- **install.cjs:** a new installer places this repository at one commit, with
+  the dependencies of the tools that have a lockfile, for a Makefile, a hook
+  or a test that runs them outside a workflow. Each commit has its own
+  directory under `~/.cache/go-ci-actions`, appears there whole or not at
+  all, is fetched once, and is pruned after the five most recently used
+  unless it was used in the last day. **Consumers** that keep a shared
+  checkout of this repository and run `npm ci` in it on every call can
+  replace that with
+  `curl -fsSL https://raw.githubusercontent.com/ashtonian/go-ci-actions/<commit>/install.cjs | node - <commit>`,
+  which prints the directory ([docs/local-tools.md](docs/local-tools.md)).
+- **lib/pins.py:** a new report prints each go-ci-actions pin in the
+  checkouts it is given, the release tagged at it and how many releases
+  behind that is, and calls out a pin whose comment names another release.
+  It reads no checkout it was not given.
+- **lib/expressions.py, expressions/:** GitHub's own expression evaluator
+  (`@actions/expressions` 0.3.62) for a test of a workflow: what an
+  expression evaluates to, and whether a job runs given its `if` and the
+  results of the jobs it needs, with `success()` put in front of an `if` that
+  calls no status function, as Actions does. The library's lexer unescapes
+  only the first doubled quote of a string literal; the evaluator here
+  unescapes each, as the runner does. **Consumers** that carry their own
+  evaluator for workflow tests can import this one from an install.
+- **lib/workflow_jobs.py:** a workflow's jobs for such a test: the IDs in
+  file order, a job's `if`, `needs`, upstream jobs and text, and every `if`
+  of a workflow or a composite action. It reads through the readers the
+  checks use, in whichever YAML style the file is written, and raises on what
+  they do not read instead of guessing.
+- **release-please:** everything the action takes from release-please is in
+  one module, `upstream.mjs`: the public API, the internals under
+  `build/src`, and the replacing of `PullRequestBody`'s reading and
+  rendering. A test fails when another module names the package or when the
+  installed release lacks something the action takes, and a method to replace
+  that release-please does not have is refused by name. A weekly workflow
+  runs the action's suite against the newest published release-please and
+  keeps one issue open while it fails; it blocks nothing, and the action
+  installs the pinned release as before. **Consumers** need no change.
+- **release-please:** a tool run from an install made by `install.cjs` links
+  the documentation at that install's commit. It linked `main`, whose pages
+  may differ from the rules the tool applies.
+- **docs:** the README is the front door: what the repository is, one
+  example, and a line with a link for each action. Each action's reference
+  moved to a page of its own under `docs/`, `docs/release-please.md` became
+  the pages of `docs/release-please/`, `docs/README.md` lists every page, and
+  `CONTRIBUTING.md` covers tests, changes and releases. Messages that sent a
+  reader to a README section name the page instead
+  (`see docs/runner-labels.md`, `see Job names in docs/acceptance.md`), and
+  `check-commits` links `docs/release-please/release-notes.md#commit-messages`.
+  A test in CI fails on a link that reaches no file or heading, a page the
+  index does not list, an action the README does not name beside a link to a
+  page that names it, and a page that code names and that is not there. **Consumers** with links to `README.md#<section>` or
+  `docs/release-please.md` point them at the new pages.
+- **ci:** Dependabot also watches the lockfile of `expressions/`, and a test
+  fails when a directory with a lockfile is missing from its list.
+
 ## v1.23.0
 
 - **acceptance, scope:** verify takes the scope's outputs as one input. `scope`
@@ -315,7 +386,7 @@ with the tag as a comment (`@<sha> # vX.Y.Z`).
   ([googleapis/release-please#1749](https://github.com/googleapis/release-please/pull/1749),
   unmerged). `check-config` checks a repository's
   release-please configuration and the files a release moves before a release
-  depends on them. See [docs/release-please.md](docs/release-please.md).
+  depends on them. See [docs/release-please.md](docs/release-please/README.md).
 - **private-references:** a new action that fails when a tracked file names
   private code, by patterns kept in a secret, reporting `path:line` or a
   path's position and never the pattern or the text it matched.

@@ -8,6 +8,7 @@ updates:
       - /
       - /_identity
       - /_lifecycle
+      - /_private-modules
       - /_test-inputs
       - /acceptance
       - /already-passed
@@ -18,6 +19,7 @@ updates:
       - /download-artifact
       - /next-go
       - /npm-registry
+      - /private-modules
       - /private-references
       - /release-please
       - /runner-labels
@@ -31,9 +33,12 @@ updates:
     groups:
       actions:
         patterns: ["*"]
-  # The release-please action's own dependencies, installed from its lockfile.
+  # The dependencies of each tool that installs from its own lockfile.
+  # test/dependabot.test.cjs fails when a lockfile's directory is missing.
   - package-ecosystem: npm
-    directory: /release-please
+    directories:
+      - /expressions
+      - /release-please
     schedule:
       interval: monthly
     cooldown:

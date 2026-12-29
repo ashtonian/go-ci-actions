@@ -10,12 +10,9 @@
 // the release tags the pull request's merge. A version a workspace go.sum
 // holds gets no line, as the go command writes none.
 import { posix } from 'node:path';
-import { registerPlugin } from 'release-please';
-import { FileNotFoundError } from 'release-please/build/src/errors/index.js';
-import { ManifestPlugin } from 'release-please/build/src/plugin.js';
-import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
 import { readGoSum, writeGoSum } from './gomod.mjs';
 import { WORKSPACE_SUMS, requiredSums } from './release-sums.mjs';
+import { FileNotFoundError, ManifestPlugin, mergeUpdates, registerPlugin } from './upstream.mjs';
 
 export const GO_WORK_SUM = 'go-work-sum';
 

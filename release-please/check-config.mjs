@@ -7,10 +7,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { setLogger } from 'release-please';
 import { checkConfig } from './config-check.mjs';
 import { annotation } from './outputs.mjs';
 import { DEFAULT_CONFIG_FILE, DEFAULT_MANIFEST_FILE } from './release-files.mjs';
+import { setLogger } from './upstream.mjs';
 
 function parseOptions() {
   const { values } = parseArgs({

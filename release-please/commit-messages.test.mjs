@@ -5,10 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseConventionalCommits } from 'release-please/build/src/commit.js';
-import { Version } from 'release-please/build/src/version.js';
-import { DefaultVersioningStrategy } from 'release-please/build/src/versioning-strategies/default.js';
 import { checkPullRequest, entries, messageProblems, pullRequestCommits } from './commit-messages.mjs';
+import { DefaultVersioningStrategy, parseConventionalCommits, Version } from './upstream.mjs';
 
 // 4ef1715, the commit whose BREAKING CHANGE the parse 0.15.0 notes lost (#289).
 const BLOB = `fix(parse)!: read a BLOB as no decimal in parse's SQLite functions
@@ -305,7 +303,7 @@ test('check-commits fails naming each commit release-please cannot read', t => {
   const failed = run('');
   assert.equal(failed.status, 1, failed.stderr);
   assert.match(failed.stdout, new RegExp(`^::error title=Release notes::${bad.slice(0, 7)} fix\\(parse\\)!: read a BLOB .*unexpected token '\\(' at 4:22`, 'm'));
-  assert.match(failed.stdout, /^2 commits in main\.\.feature read as release-please reads them; fix the errors above \(https:\/\/github\.com\/ashtonian\/go-ci-actions\/blob\/main\/docs\/release-please\.md#commit-messages\)$/m);
+  assert.match(failed.stdout, /^2 commits in main\.\.feature read as release-please reads them; fix the errors above \(https:\/\/github\.com\/ashtonian\/go-ci-actions\/blob\/main\/docs\/release-please\/release-notes\.md#commit-messages\)$/m);
 
   const replaced = run(override('fix(quarry)!: read a BLOB as no decimal\n\nBREAKING CHANGE: a BLOB is NULL.'));
   assert.equal(replaced.status, 0, replaced.stdout);

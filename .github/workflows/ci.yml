@@ -50,6 +50,8 @@ jobs:
               "verify": ["action.yml", "_identity/**", "_lifecycle/**", "lib/cache.cjs", "lib/manifests.cjs", "lib/policy.cjs", "fixtures/**"],
               "npm-registry": ["npm-registry/**", "lib/policy.cjs"],
               "release-please": ["release-please/**", "lib/policy.cjs"],
+              "expressions": ["expressions/**", "lib/expressions.py", "test/expressions_test.py", "lib/policy.cjs"],
+              "docs": ["**/*.md", "**/*.mjs", "test/docs.test.cjs"],
               "test-results": ["action.yml", "_test-inputs/**", "lib/mtimes.cjs", "lib/policy.cjs", "fixtures/**"]
             }
           shared: |
@@ -90,12 +92,16 @@ jobs:
         run: python3 -m unittest discover -s test -p workflow_values_test.py
       - name: Expression syntax
         run: python3 -m unittest discover -s test -p expression_syntax_test.py
+      - name: Workflow jobs
+        run: python3 -m unittest discover -s test -p workflow_jobs_test.py
       - name: Runner label check
         run: python3 -m unittest discover -s test -p runner_labels_test.py
       - name: Private reference check
         run: python3 -m unittest discover -s test -p private_references_test.py
       - name: Go's next release
         run: python3 -m unittest discover -s test -p next_go_test.py
+      - name: Pin report
+        run: python3 -m unittest discover -s test -p pins_test.py
       # The packaged action over this repository: a pattern no tracked line
       # matches passes, and one this step's own text matches fails.
       - uses: ./private-references
@@ -148,6 +154,42 @@ jobs:
         env:
           VERSION: ${{ steps.next-go.outputs.version }}
         run: test "$VERSION" = go1.28rc2
+      # private-modules over a token that reads nothing. A job whose
+      # GOPRIVATE leaves a repository out is refused and exports nothing;
+      # after the second step git holds the token for the listed
+      # repositories alone, through the job's environment.
+      - id: modules-exposed
+        continue-on-error: true
+        uses: ./private-modules
+        env:
+          GOPRIVATE: github.com/example/core
+        with:
+          owner: example
+          repositories: core, tools
+          token: not-a-token
+      - uses: ./private-modules
+        env:
+          GOPRIVATE: github.com/example/*
+        with:
+          owner: example
+          repositories: core, tools
+          token: not-a-token
+      - name: Assert git holds the token for those repositories alone
+        env:
+          EXPOSED: ${{ steps.modules-exposed.outcome }}
+        run: |
+          test "$EXPOSED" = failure
+          test "$GIT_CONFIG_COUNT" = 6
+          test "$GIT_TERMINAL_PROMPT" = 0
+          header="AUTHORIZATION: basic $(printf 'x-access-token:not-a-token' | base64)"
+          for repository in core tools; do
+            # The empty value that drops a persisted header, then the token's.
+            test "$(git config --get-all "http.https://github.com/example/$repository.extraheader")" = "$(printf '\n%s' "$header")"
+            test "$(git config --get-urlmatch http.extraheader "https://github.com/example/$repository")" = "$header"
+          done
+          test -z "$(git config --get-urlmatch http.extraheader https://github.com/example/core-other || true)"
+          test "$(git config --get gc.auto)" = 0
+          test "$(git config --get maintenance.auto)" = false
       - run: go test -race ./...
         working-directory: fixtures
       - name: Validate workflow syntax
@@ -757,8 +799,44 @@ jobs:
   # A pull request (or a run dispatched on its branch) whose selected jobs
   # passed records a receipt for the tree it tested; the push of that tree
   # then skips them (scope job).
+  # GitHub's evaluator behind its line protocol, then the Python client over
+  # the installed service.
+  expressions:
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"expressions"')
+    runs-on: arc-go-ci-actions
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: ./npm-registry
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: expressions
+      - run: npm test
+        working-directory: expressions
+      - name: The Python client
+        run: python3 -m unittest discover -s test -p expressions_test.py
+  # The documentation check for a change smoke is not selected by: a page, or
+  # a release-please module that names one. Smoke runs it with the rest.
+  docs:
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"docs"')
+    runs-on: arc-go-ci-actions
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: node --test test/docs.test.cjs
   accepted:
-    needs: [scope, smoke, verify, npm-registry, test-results, release-please]
+    needs: [scope, smoke, verify, npm-registry, test-results, release-please, expressions, docs]
     if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.scope.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: arc-go-ci-actions
     timeout-minutes: 5

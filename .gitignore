@@ -2,4 +2,5 @@
 .contract-modules/
 
 __pycache__/
+expressions/node_modules/
 release-please/node_modules/

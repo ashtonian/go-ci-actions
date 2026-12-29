@@ -702,7 +702,7 @@ class AcceptanceTests(Harness):
                 self.assertEqual(reused, not remaining)
 
     def test_a_reduced_run_the_scope_did_not_select_satisfies_nothing(self):
-        # foundry and pkg run check lint-only on a pull request whose scope did
+        # A workflow may run check lint-only on a pull request whose scope did
         # not select it: GitHub shows check passed, the parent's scope has no
         # selection for it.
         jobs = {41: [job("check", "success"), job("lint", "success")]}
@@ -1020,7 +1020,7 @@ class NamedJobTests(Harness):
                 (reused, reason), api = self.verify()
                 self.assertFalse(reused, reason)
                 self.assertIsNone(self.verdict.remaining)
-                self.assertEqual(reason, "ci.yml is not read whole (see Job names in the README), so no run of it is "
+                self.assertEqual(reason, "ci.yml is not read whole (see Job names in docs/acceptance.md), so no run of it is "
                                          "evidence for its jobs: nothing is reused")
                 self.assertEqual(api.calls, [], "decided from the checkout")
 
@@ -1055,7 +1055,7 @@ class HistoryJobsTests(Harness):
         (reused, reason), api = self.judge({}, [("ci / lint", "success"), ("ci / test (go 1.25)", "success")])
         self.assertFalse(reused, reason)
         self.assertIsNone(self.verdict.green_base)
-        self.assertEqual(reason, "trunk.yml is not read whole (see Job names in the README), so no run of it is "
+        self.assertEqual(reason, "trunk.yml is not read whole (see Job names in docs/acceptance.md), so no run of it is "
                                  "evidence for its jobs: nothing is reused")
         self.assertEqual(api.calls, [])
         # An ID the outline does not list may be the hidden job's: it is not refused.
@@ -1103,7 +1103,7 @@ class HistoryJobsTests(Harness):
                     [("actions/runs/30/jobs", {"filter": "latest", "per_page": 100, "page": 1})]
                 self.assertEqual(listed, expected)
                 if not green:
-                    self.assertIn(f"has no green run of trunk.yml that passed ci", reason)
+                    self.assertIn("has no green run of trunk.yml that passed ci", reason)
 
     def test_an_id_the_history_workflow_does_not_define_fails_the_step(self):
         for event in ("push", "pull_request"):
