@@ -63,6 +63,13 @@ The token and its encoded form are masked in the log. Every later step of the
 job reads the configuration, in a job container too, and so does each process
 a step starts.
 
+A step whose own `env` sets `GIT_CONFIG_COUNT`, or a command that sets it for
+one process, replaces these entries there: git reads as many entries as the
+count it is given says and none after them, so that step or process has no
+token. Download the modules before it (`go mod download`), or have it number
+its entries from the job's `GIT_CONFIG_COUNT` in a script, after the exported
+ones.
+
 ## Inputs
 
 | Input | Default | Meaning |
@@ -121,5 +128,7 @@ Two failures come from other steps, with their own messages:
 - **The token step fails** (`actions/create-github-app-token`): the App is not
   installed on `owner`, or its installation does not include a listed
   repository. Its own message names which.
-- **A later `go` command fails with `terminal prompts disabled`**: the module's
-  repository is not in `repositories`, so git had no token for it.
+- **A later `go` command fails with `terminal prompts disabled`**: git had no
+  token for the module's repository. Either it is not in `repositories`, or the
+  step or command set `GIT_CONFIG_COUNT` itself and so replaced the exported
+  entries ([What the rest of the job gets](#what-the-rest-of-the-job-gets)).
