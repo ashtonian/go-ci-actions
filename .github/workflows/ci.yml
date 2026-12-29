@@ -50,6 +50,7 @@ jobs:
               "verify": ["action.yml", "_identity/**", "_lifecycle/**", "lib/cache.cjs", "lib/manifests.cjs", "lib/policy.cjs", "fixtures/**"],
               "npm-registry": ["npm-registry/**", "lib/policy.cjs"],
               "release-please": ["release-please/**", "lib/policy.cjs"],
+              "expressions": ["expressions/**", "lib/expressions.py", "test/expressions_test.py", "lib/policy.cjs"],
               "test-results": ["action.yml", "_test-inputs/**", "lib/mtimes.cjs", "lib/policy.cjs", "fixtures/**"]
             }
           shared: |
@@ -90,6 +91,8 @@ jobs:
         run: python3 -m unittest discover -s test -p workflow_values_test.py
       - name: Expression syntax
         run: python3 -m unittest discover -s test -p expression_syntax_test.py
+      - name: Workflow jobs
+        run: python3 -m unittest discover -s test -p workflow_jobs_test.py
       - name: Runner label check
         run: python3 -m unittest discover -s test -p runner_labels_test.py
       - name: Private reference check
@@ -757,8 +760,29 @@ jobs:
   # A pull request (or a run dispatched on its branch) whose selected jobs
   # passed records a receipt for the tree it tested; the push of that tree
   # then skips them (scope job).
+  # GitHub's evaluator behind its line protocol, then the Python client over
+  # the installed service.
+  expressions:
+    needs: scope
+    if: contains(needs.scope.outputs.jobs, '"expressions"')
+    runs-on: arc-go-ci-actions
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: ./npm-registry
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: expressions
+      - run: npm test
+        working-directory: expressions
+      - name: The Python client
+        run: python3 -m unittest discover -s test -p expressions_test.py
   accepted:
-    needs: [scope, smoke, verify, npm-registry, test-results, release-please]
+    needs: [scope, smoke, verify, npm-registry, test-results, release-please, expressions]
     if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && !cancelled() && needs.scope.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     runs-on: arc-go-ci-actions
     timeout-minutes: 5
