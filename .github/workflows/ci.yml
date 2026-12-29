@@ -99,6 +99,8 @@ jobs:
         run: python3 -m unittest discover -s test -p private_references_test.py
       - name: Go's next release
         run: python3 -m unittest discover -s test -p next_go_test.py
+      - name: Pin report
+        run: python3 -m unittest discover -s test -p pins_test.py
       # The packaged action over this repository: a pattern no tracked line
       # matches passes, and one this step's own text matches fails.
       - uses: ./private-references
