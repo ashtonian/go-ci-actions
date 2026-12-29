@@ -8,6 +8,7 @@ updates:
       - /
       - /_identity
       - /_lifecycle
+      - /_private-modules
       - /_test-inputs
       - /acceptance
       - /already-passed
@@ -18,6 +19,7 @@ updates:
       - /download-artifact
       - /next-go
       - /npm-registry
+      - /private-modules
       - /private-references
       - /release-please
       - /runner-labels

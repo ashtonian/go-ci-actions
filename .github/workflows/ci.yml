@@ -153,6 +153,42 @@ jobs:
         env:
           VERSION: ${{ steps.next-go.outputs.version }}
         run: test "$VERSION" = go1.28rc2
+      # private-modules over a token that reads nothing. A job whose
+      # GOPRIVATE leaves a repository out is refused and exports nothing;
+      # after the second step git holds the token for the listed
+      # repositories alone, through the job's environment.
+      - id: modules-exposed
+        continue-on-error: true
+        uses: ./private-modules
+        env:
+          GOPRIVATE: github.com/example/core
+        with:
+          owner: example
+          repositories: core, tools
+          token: not-a-token
+      - uses: ./private-modules
+        env:
+          GOPRIVATE: github.com/example/*
+        with:
+          owner: example
+          repositories: core, tools
+          token: not-a-token
+      - name: Assert git holds the token for those repositories alone
+        env:
+          EXPOSED: ${{ steps.modules-exposed.outcome }}
+        run: |
+          test "$EXPOSED" = failure
+          test "$GIT_CONFIG_COUNT" = 6
+          test "$GIT_TERMINAL_PROMPT" = 0
+          header="AUTHORIZATION: basic $(printf 'x-access-token:not-a-token' | base64)"
+          for repository in core tools; do
+            # The empty value that drops a persisted header, then the token's.
+            test "$(git config --get-all "http.https://github.com/example/$repository.extraheader")" = "$(printf '\n%s' "$header")"
+            test "$(git config --get-urlmatch http.extraheader "https://github.com/example/$repository")" = "$header"
+          done
+          test -z "$(git config --get-urlmatch http.extraheader https://github.com/example/core-other || true)"
+          test "$(git config --get gc.auto)" = 0
+          test "$(git config --get maintenance.auto)" = false
       - run: go test -race ./...
         working-directory: fixtures
       - name: Validate workflow syntax

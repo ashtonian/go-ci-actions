@@ -3,6 +3,7 @@ const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const {appended, tokenEntries} = require('../lib/gitconfig.cjs');
 const {input, output} = require('../lib/policy.cjs');
 const {github, latestJobs, passedJobs, workflowFile} = require('../lib/history.cjs');
 const {SHA, decideBase, describeBuild, historyJobs, jobSelections, lines, matcher, parseBuilds, parseConfig, parseOwners,
@@ -40,12 +41,9 @@ function headCommit(repo) {
 function ensureCommit(repo, sha, env, token) {
   try { git(repo, ['cat-file', '-e', sha + '^{commit}']); return; } catch { /* fetched below */ }
   const server = (env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/+$/, '');
-  const auth = Buffer.from('x-access-token:' + token).toString('base64');
-  git(repo, ['fetch', '--no-tags', '--no-recurse-submodules', '--depth=1', 'origin', sha], {env: {...process.env,
-    GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '2',
-    // The empty value clears an extra header a persisted checkout credential added.
-    GIT_CONFIG_KEY_0: 'http.' + server + '/.extraheader', GIT_CONFIG_VALUE_0: '',
-    GIT_CONFIG_KEY_1: 'http.' + server + '/.extraheader', GIT_CONFIG_VALUE_1: 'AUTHORIZATION: basic ' + auth}});
+  const authorized = appended(process.env, tokenEntries(server + '/', token));
+  git(repo, ['fetch', '--no-tags', '--no-recurse-submodules', '--depth=1', 'origin', sha],
+    {env: {...process.env, GIT_TERMINAL_PROMPT: '0', ...authorized}});
 }
 function changedFiles(repo, base) {
   return git(repo, ['diff', '--no-renames', '--name-only', '-z', base, 'HEAD']).split('\0').filter(Boolean);

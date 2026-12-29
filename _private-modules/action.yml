@@ -1,0 +1,25 @@
+name: Private module access
+description: Internal input checks and git configuration for private-modules.
+inputs:
+  command:
+    description: "plan checks the inputs and the job's GOPRIVATE; configure gives the job its access."
+  owner:
+    description: The account that owns the module repositories.
+  repositories:
+    description: The repositories' names.
+  app-client-id:
+    description: "plan: the App's client ID."
+  has-key:
+    description: "plan: whether the App's private key was given."
+  has-token:
+    description: "plan: whether a token was given."
+  token:
+    description: "configure: the token git sends."
+outputs:
+  repositories:
+    description: "plan: the repositories' names, separated by commas."
+  source:
+    description: "plan: where the token comes from, app or token."
+runs:
+  using: node24
+  main: index.cjs

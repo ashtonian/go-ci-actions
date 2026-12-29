@@ -1,0 +1,50 @@
+name: private-modules
+description: >-
+  Read access to private Go module repositories for the rest of the job: a
+  GitHub App installation token limited to reading the listed repositories'
+  contents, which git sends to those repositories alone. Nothing is written
+  to the runner's git configuration, and the token is revoked when the job
+  ends.
+inputs:
+  owner:
+    description: "The account that owns the module repositories."
+    required: true
+  repositories:
+    description: "The repositories' names, separated by commas, spaces or line breaks. The token reads these and no other."
+    required: true
+  app-client-id:
+    description: "The client ID of a GitHub App installed on the owner with read access to the repositories' contents."
+    default: ""
+  app-private-key:
+    description: "The App's private key, from a secret."
+    default: ""
+  token:
+    description: "A token that reads the repositories' contents, used when app-private-key is empty: a run Dependabot starts sees only Dependabot secrets. It is not revoked when the job ends."
+    default: ""
+runs:
+  using: composite
+  steps:
+    - id: plan
+      uses: $/_private-modules
+      with:
+        command: plan
+        owner: ${{ inputs.owner }}
+        repositories: ${{ inputs.repositories }}
+        app-client-id: ${{ inputs.app-client-id }}
+        has-key: ${{ inputs.app-private-key != '' }}
+        has-token: ${{ inputs.token != '' }}
+    - id: app
+      if: steps.plan.outputs.source == 'app'
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ inputs.app-client-id }}
+        private-key: ${{ inputs.app-private-key }}
+        owner: ${{ inputs.owner }}
+        repositories: ${{ steps.plan.outputs.repositories }}
+        permission-contents: read
+    - uses: $/_private-modules
+      with:
+        command: configure
+        owner: ${{ inputs.owner }}
+        repositories: ${{ steps.plan.outputs.repositories }}
+        token: ${{ steps.app.outputs.token || inputs.token }}
