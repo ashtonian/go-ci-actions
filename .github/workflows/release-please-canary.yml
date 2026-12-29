@@ -1,0 +1,104 @@
+name: release-please canary
+# The release-please action's suite against the newest release-please, which
+# release-please/package.json does not pin yet: release-please/upstream.mjs
+# reaches into the package's internals, so a release can break the action
+# without any change here. Dependabot's pull request for the pin runs no
+# contract job (ci.yml's scope job takes the owner's pull requests alone), so
+# this is the first run a new release gets. It blocks nothing: the action
+# keeps installing the pinned release.
+on:
+  schedule:
+    - cron: "23 13 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-please-canary
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+env:
+  LABEL: release-please-canary
+jobs:
+  # A GitHub-hosted runner with a read-only token and no secret: the suite
+  # runs a release nobody here has read.
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      pinned: ${{ steps.versions.outputs.pinned }}
+      newest: ${{ steps.versions.outputs.newest }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: release-please
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - id: versions
+        run: |
+          pinned=$(node -p "require('./package.json').dependencies['release-please']")
+          newest=$(npm view release-please version)
+          printf 'pinned=%s\nnewest=%s\n' "$pinned" "$newest" >> "$GITHUB_OUTPUT"
+          printf 'release-please %s is pinned and %s is the newest release.\n' "$pinned" "$newest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the suite against the newest release
+        if: steps.versions.outputs.newest != steps.versions.outputs.pinned
+        env:
+          NEWEST: ${{ steps.versions.outputs.newest }}
+        run: |
+          npm install --no-save --ignore-scripts --no-audit --no-fund "release-please@$NEWEST"
+          npm test
+  # One open issue carries a failure, found by its label: a later failure
+  # rewrites its body, and the first pass closes it. Apart from the suite, so
+  # the token that writes issues never meets the release's code.
+  report:
+    needs: suite
+    if: always() && (needs.suite.result == 'success' || needs.suite.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.suite.result }}
+      PINNED: ${{ needs.suite.outputs.pinned }}
+      NEWEST: ${{ needs.suite.outputs.newest }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open, rewrite or close the canary's issue
+        run: |
+          set -euo pipefail
+          gh label create "$LABEL" --force --color D93F0B \
+            --description "The release-please action's suite fails against the newest release-please"
+          number=$(gh issue list --state open --label "$LABEL" --limit 1 --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = success ]; then
+            if [ -n "$number" ]; then
+              if [ "$NEWEST" = "$PINNED" ]; then
+                passed="release-please ${NEWEST}, the newest release, is the one this repository pins."
+              else
+                passed="The suite passes against release-please ${NEWEST}."
+              fi
+              gh issue close "$number" --comment "${passed} Run: ${RUN_URL}"
+            fi
+            exit 0
+          fi
+          if [ -n "$NEWEST" ]; then
+            failed="The release-please action's suite fails against release-please ${NEWEST}, the newest release. This repository pins ${PINNED}, which the action keeps installing."
+          else
+            failed="The canary failed before it read which release-please is the newest, so the suite ran against none."
+          fi
+          title="release-please canary is failing"
+          body=$(printf '%s\n\n%s\n\n%s\n' "$failed" "Run: ${RUN_URL}" \
+            "What the action takes from the package is \`release-please/upstream.mjs\`. Each failing run rewrites this issue, and the first that passes closes it.")
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --title "$title" --body "$body"
+          else
+            gh issue create --title "$title" --label "$LABEL" --body "$body"
+          fi
