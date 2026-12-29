@@ -17,6 +17,7 @@ need not run again.
 
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -34,11 +35,13 @@ import zipfile
 
 import artifact
 import workflow_outline
+import workflow_values
 
 RECEIPT_VERSION = 2
 RECEIPT_FILE = "acceptance.json"
 MAX_RECEIPT = 128 * 1024
 MAX_API_DOCUMENT = 4 * 1024 * 1024
+MAX_SCOPE_DOCUMENT = 64 * 1024 * 1024
 API_TIMEOUT = 10
 LOOKUP_DEADLINE = 100
 RECEIPT_RETENTION_DAYS = 7
@@ -113,8 +116,15 @@ def history_jobs():
 
 
 def check_defined(path, names):
-    """Refuse a history-jobs ID the workflow at path does not define, which would leave every run red."""
-    defined = workflow_outline.job_name_patterns(Path(path).read_text(encoding="utf-8"))
+    """Refuse a history-jobs ID the workflow at path does not define, which would leave every run red.
+
+    A workflow that is not read whole may define an ID its outline does not
+    list: verify reports that instead, and reuses nothing.
+    """
+    text = workflow_outline.read_file(path)
+    if not workflow_outline.read_whole(workflow_outline.parse(text)):
+        return
+    defined = workflow_outline.job_name_patterns(text)
     unknown = [name for name in names if name not in defined]
     if unknown:
         raise ValueError(f"history-jobs names IDs {Path(path).name} does not define: " + ", ".join(unknown))
@@ -185,13 +195,59 @@ def build_receipt(env):
             "source": source, "variables": variables_digest()}
 
 
+# The verify inputs the scope action measures, by the scope output that carries each.
+SCOPE_OUTPUTS = {"required": "jobs", "base": "base", "selections": "selections", "parent-selections": "parent-selections",
+                 "tested": "tested", "tested-selections": "tested-selections",
+                 "tested-parent-selections": "tested-parent-selections"}
+# Those that are one measurement: the commit it was taken from and what each
+# job checks against it. A caller's own value for one, compared with the
+# scope's for another, would reuse a job on evidence neither measured.
+MEASURED = tuple(name for name in SCOPE_OUTPUTS if name != "required")
+
+
+def scope_outputs():
+    """The scope action's outputs, from the file its outputs-file output names (the scope input), or {} without it.
+
+    The file supplies the whole measurement, so no MEASURED input may be set beside it.
+    """
+    name = artifact.input_value("scope").strip()
+    if not name:
+        return {}
+    path = Path(name)
+    try:
+        if path.stat().st_size > MAX_SCOPE_DOCUMENT:
+            raise ValueError("oversized")
+        outputs = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise ValueError(f"scope must be the outputs-file output of this job's scope step ({error})") from error
+    if (not isinstance(outputs, dict) or not all(isinstance(value, str) for value in outputs.values())
+            or not outputs.get("jobs", "").strip()):
+        raise ValueError("scope must be the outputs-file output of this job's scope step: the file is not its outputs")
+    beside = [name for name in MEASURED if artifact.input_value(name).strip()]
+    if beside:
+        raise ValueError(f"scope supplies {', '.join(MEASURED)}, so {', '.join(beside)} cannot be set beside it: "
+                         "a workflow that derives any of them passes them all and leaves scope unset")
+    return outputs
+
+
+def scope_input(name):
+    """A verify input the scope action measures: the scope input's value for it, or the input of that name.
+
+    required alone may be set beside scope, and then takes the place of its jobs.
+    """
+    raw = artifact.input_value(name).strip()
+    if raw:
+        return raw
+    return scope_outputs().get(SCOPE_OUTPUTS[name], "").strip()
+
+
 def required_jobs():
     """The jobs a push requires, or None for every job the receipt names.
 
     A JSON array (a scope action's output) or one job name per line. An empty
     array is a push whose scope selected nothing.
     """
-    raw = artifact.input_value("required").strip()
+    raw = scope_input("required")
     if not raw:
         return None
     names = json.loads(raw) if raw.startswith("[") else [line.strip() for line in raw.splitlines() if line.strip()]
@@ -206,7 +262,7 @@ def job_selections(name):
     A JSON object of job ID to "all" or a list of items (import paths, or
     whatever unit a job narrows its work to).
     """
-    raw = artifact.input_value(name).strip()
+    raw = scope_input(name)
     if not raw:
         return None
     selections = json.loads(raw)
@@ -268,7 +324,7 @@ def record(env, store=None):
     path = directory / RECEIPT_FILE
     path.write_text(json.dumps(receipt, sort_keys=True) + "\n", encoding="utf-8")
     if store is None:
-        artifact.setup()
+        artifact.configure()
         store = artifact.Store()
     artifact.upload(store, name, str(path), RECEIPT_RETENTION_DAYS, missing="error")
     print(f"recorded {name}: run {receipt['run_id']} attempt {receipt['run_attempt']} checked {receipt['source']['sha']} "
@@ -314,9 +370,9 @@ class GitHub:
 def fetch_receipt(run, name, store=None):
     """The named receipt the run's final attempt stored, or None when it stored none."""
     if store is None:
-        artifact.setup()
+        artifact.configure()
         store = artifact.Store()
-    item = next((item for item in store.manifests(str(run["id"]), str(run["run_attempt"])) if item["name"] == name), None)
+    item = store.manifest(name, str(run["id"]), str(run["run_attempt"]))
     if item is None:
         return None
     with tempfile.TemporaryDirectory(prefix="acceptance-") as directory:
@@ -361,7 +417,7 @@ def green_run(api, workflow, sha, branch, repository, run_id, jobs=None):
              and (run.get("repository") or {}).get("full_name") == repository and str(run.get("id")) != run_id]
     if jobs is None:
         return next((run for run in trunk if run.get("conclusion") == "success"), None)
-    patterns = workflow_outline.job_name_patterns(Path(workflow).read_text(encoding="utf-8"))
+    patterns = workflow_outline.job_name_patterns(workflow_outline.read_file(workflow))
     for run in trunk:
         if run.get("status") != "completed":
             continue
@@ -373,7 +429,7 @@ def green_run(api, workflow, sha, branch, repository, run_id, jobs=None):
 
 def scope_base():
     """The commit the push's required jobs were measured from (the scope's base), or None."""
-    raw = artifact.input_value("base").strip()
+    raw = scope_input("base")
     if raw and not SHA.fullmatch(raw):
         raise ValueError("base must be a full commit SHA: the scope action's base output")
     return raw or None
@@ -385,7 +441,7 @@ def tested_merge():
     The scope's tested output: the run, the trunk commit it merged the head
     into, and that merge's tree.
     """
-    raw = artifact.input_value("tested").strip()
+    raw = scope_input("tested")
     if not raw:
         return None
     tested = json.loads(raw)
@@ -487,6 +543,7 @@ def job_results(jobs, patterns):
 def verify(env, api=None, receipts=fetch_receipt, now=time.time):
     """A Verdict. Anything short of GitHub's evidence that the pull request checked this merge runs the push's checks."""
     # An invalid input is a workflow error, not missing evidence: it fails the step.
+    scope_outputs()
     required = required_jobs()
     base = scope_base()
     selections = job_selections("selections")
@@ -522,6 +579,13 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
         # green history is another workflow's, such as one that calls it on
         # every push.
         history = history or workflow
+        # Job names are read from the workflow whose runs are the evidence,
+        # and with history-jobs from the history workflow's too.
+        for path in dict.fromkeys([workflow] if history_job_ids is None else [history, workflow]):
+            outline = workflow_outline.parse(workflow_outline.read_file(path))
+            if not workflow_outline.read_whole(outline):
+                return Verdict(False, f"{Path(path).name} is not read whole (see Job names in the README), so no run of "
+                               "it is evidence for its jobs: nothing is reused")
         api = api or GitHub(env)
         # The push needs only the required jobs because every other job's
         # inputs are unchanged since the commit they were measured from, so
@@ -570,17 +634,17 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
             return Verdict(False, f"the latest validation run is older than max-age-hours: {where}", green_base)
         receipt = receipts(run, receipt_name())
         if receipt is None:
-            return Verdict(False, f"the validation run stored no receipt: {where}", green_base)
+            return Verdict(False, f"the validation run has no receipt, or one that has expired: {where}", green_base)
         check_receipt(receipt, run, repository, workflow)
         moved = validated_commit(api, receipt, run, source["sha"], before, head, source["tree"],
                                  tested if required is not None and selections is not None else None)
-        text = Path(workflow).read_text(encoding="utf-8")
+        text = workflow_outline.read_file(workflow)
         dispatched = run["event"] == "workflow_dispatch"
         staged = run["event"] == "push"
         # A dispatch's scope runs every job in full, unless the dispatch's
         # inputs narrow its jobs (an if: on an input, a reduced matrix),
         # which nothing outside the run can see.
-        if dispatched and workflow_outline.dispatch_takes_inputs(text):
+        if dispatched and workflow_values.dispatch_takes_inputs(text):
             return Verdict(False, f"{Path(workflow).name}'s workflow_dispatch takes inputs, which may narrow a dispatched "
                            f"run's jobs: {where} is not reused", green_base)
         passed, ambiguous = job_results(run_jobs(api, run), workflow_outline.job_name_patterns(text))
@@ -627,7 +691,7 @@ def verify(env, api=None, receipts=fetch_receipt, now=time.time):
     except NoReuse as error:
         return Verdict(False, f"{error}: every check runs", green_base)
     except (KeyError, TypeError, ValueError, AttributeError, OSError, subprocess.SubprocessError,
-            zipfile.BadZipFile, urllib.error.URLError) as error:
+            zipfile.BadZipFile, urllib.error.URLError, http.client.HTTPException) as error:
         return Verdict(False, f"acceptance evidence unavailable ({type(error).__name__}: {error}): every check runs", green_base)
 
 
@@ -651,12 +715,18 @@ def main():
             stream.write(f"Acceptance: {'reused' if verdict.reused else 'not reused'}, {verdict.reason}\n")
 
 
-if __name__ == "__main__":
+def cli():
+    """Run main, ending the step with one line for a failure it expects."""
     try:
         main()
     except urllib.error.HTTPError as error:
         print(f"acceptance failed: HTTP {error.code} ({error.reason})", file=sys.stderr)
         sys.exit(1)
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError, zipfile.BadZipFile,
+            http.client.HTTPException) as error:
         print(f"acceptance failed: {error}", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli()

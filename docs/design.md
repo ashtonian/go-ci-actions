@@ -103,11 +103,13 @@ needs the same three decisions and they are easy to get subtly wrong: what a
 change is measured from, which files a job depends on, and what to do when
 that cannot be known. A push is measured from the last green run of its
 workflow, not from `before`: a cancelled or failed predecessor would otherwise
-drop its changes from every later run. A pull request's receipt records the
-jobs its scope skipped as skipped, and a push reuses it only for jobs the
-receipt shows passed, because the two runs measure from different bases, and
-only when the push's base has a green run: the jobs left out of `required`
-are trusted because that base passed them. For
+drop its changes from every later run. A push reuses a pull request's run
+only for the jobs GitHub's jobs API shows that run passed, and only where the
+run's selection covers the push's, because the two runs measure from
+different bases. Where the scope measured from a base, that base must have a
+green run: the jobs left out of `required` are trusted because that base
+passed them. A scope with no base selects every job and leaves none out. The receipt
+names the run and the commit it checked and nothing about its jobs. For
 Go, a file maps to a package and the affected set follows the test-inclusive
 reverse dependency graph from `go list -e -test`, which sees cross-module
 imports in a workspace and test-only imports. Every unresolved case (a

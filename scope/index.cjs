@@ -6,7 +6,7 @@ const path = require('node:path');
 const {input, output} = require('../lib/policy.cjs');
 const {github, latestJobs, passedJobs, workflowFile} = require('../lib/history.cjs');
 const {SHA, decideBase, describeBuild, historyJobs, jobSelections, lines, matcher, parseBuilds, parseConfig, parseOwners,
-  selectJobs, workflowJobNames, workflowJobs} = require('../lib/scope.cjs');
+  selectJobs, workflowJobNames, workflowJobs, workflowReadWhole} = require('../lib/scope.cjs');
 const {CLOSURE_FIELDS, LIST_FIELDS, affectedPackages, binaryClosure, byModule, importArgs, parseStream, rootDirs} =
   require('../lib/goaffected.cjs');
 const GIT_TIMEOUT_MS = 120000;
@@ -87,7 +87,7 @@ function goGraph({workspace: given, directory, builds}) {
   return {workspace, root, modules,
     // One package graph per build configuration, unioned.
     entries: () => once('packages', () => listAll(['-test', '-json=' + LIST_FIELDS], modules.map(module => module.Path + '/...'))),
-    closure: job => once('binaries ' + job.id, () => binaryClosure(workspace, root, listAll(['-deps', '-json=' + CLOSURE_FIELDS], job.binaries)))};
+    closure: job => once('binaries ' + job.id, () => binaryClosure(workspace, root, listAll(['-deps', '-json=' + CLOSURE_FIELDS], job.binaries), fs.existsSync))};
 }
 // The affected Go packages for the changed files outside go-ignore, or every
 // package when the change set is unknown (a full run, a shared input). A
@@ -111,7 +111,7 @@ function goScope(graph, {full, sharedFull, files, ignore, owners, jobs}) {
     if (!result.full) {
       for (const job of jobs.filter(candidate => candidate.binaries.length)) {
         const closure = graph.closure(job);
-        const file = changed.find(candidate => closure.files.has(candidate));
+        const file = changed.find(candidate => closure.files.has(candidate) || closure.before(candidate));
         if (file) binaries[job.id] = 'the build of ' + job.binaries.join(', ') + ' reads ' + path.relative(workspace, file);
         else if (closure.broken) binaries[job.id] = 'the build of ' + job.binaries.join(', ') + ' does not load (' + closure.broken + ')';
       }
@@ -147,6 +147,16 @@ function writeFiles(env, files) {
   const filesPath = path.join(dir, 'files');
   fs.writeFileSync(filesPath, files.map(file => file + '\n').join(''));
   return filesPath;
+}
+// Every output as one JSON document in a file, for a later step of the job
+// that needs them all (acceptance verify). A step input travels in one
+// environment string, which Linux caps at 128 KiB: the selections of a large
+// workspace do not fit, and a file has no such limit.
+function writeOutputs(env, outputs) {
+  const dir = fs.mkdtempSync(path.join(env.RUNNER_TEMP || os.tmpdir(), 'go-ci-scope-'));
+  const outputsPath = path.join(dir, 'outputs.json');
+  fs.writeFileSync(outputsPath, JSON.stringify(outputs));
+  return outputsPath;
 }
 // A pull request's run checks GitHub's merge of the head into the base as it
 // stood when the run was created. When another merge landed first, that base
@@ -219,15 +229,24 @@ async function main() {
     if (!/^[A-Za-z0-9._-]+\.ya?ml$/.test(file)) throw new Error(name + ' must be a file name under .github/workflows');
   }
   const repo = checkoutDir(env.GITHUB_WORKSPACE, input('path'));
-  const defined = workflowJobs(fs.readFileSync(path.join(repo, '.github', 'workflows', jobsWorkflow), 'utf8'));
-  const unknown = config.jobs.map(job => job.id).filter(id => !defined.has(id));
+  // An ID a workflow does not define is refused: a scope entry for it would
+  // select nothing, and a history job that never ran would leave every run
+  // red. A workflow that is not read whole may define IDs its outline does
+  // not list, so none of it is refused.
+  const workflowText = file => fs.readFileSync(path.join(repo, '.github', 'workflows', file), 'utf8');
+  const notDefined = (text, ids) => (workflowReadWhole(text) ? ids.filter(id => !workflowJobs(text).has(id)) : []);
+  const unknown = notDefined(workflowText(jobsWorkflow), config.jobs.map(job => job.id));
   if (unknown.length) throw new Error('jobs names IDs ' + jobsWorkflow + ' does not define: ' + unknown.join(', '));
   // With history-jobs, a run of workflow is green when those jobs passed in
   // its latest attempt, whatever its other jobs (tagging, publishing) did.
   const historyIds = historyJobs(input('history-jobs'));
-  const historyNames = historyIds.length ? workflowJobNames(fs.readFileSync(path.join(repo, '.github', 'workflows', workflow), 'utf8')) : null;
-  const undefinedIds = historyIds.filter(id => !historyNames.has(id));
+  const historyText = historyIds.length ? workflowText(workflow) : '';
+  const historyNames = workflowJobNames(historyText);
+  const undefinedIds = notDefined(historyText, historyIds);
   if (undefinedIds.length) throw new Error('history-jobs names IDs ' + workflow + ' does not define: ' + undefinedIds.join(', '));
+  if (historyIds.length && !workflowReadWhole(historyText)) {
+    console.log('::warning::' + workflow + ' is not read whole (see Job names in the README), so history-jobs takes no run of it as green');
+  }
   const byJobs = file => historyIds.length > 0 && file === workflow;
   const isGreen = async (file, run) => {
     if (!byJobs(file)) return run.conclusion === 'success';
@@ -330,23 +349,27 @@ async function main() {
     if (testedReason) console.log('::notice::No tested merge: ' + testedReason);
   }
   const reason = decision.reason + (selection.shared ? '; the shared input ' + selection.shared + ' changed' : '');
-  output('full', String(decision.full || Boolean(selection.shared)));
-  output('jobs', JSON.stringify(selection.jobs));
-  output('wide-jobs', JSON.stringify(selection.wide));
-  output('selections', JSON.stringify(measured.selections));
-  output('parent-selections', parentSelections);
-  output('parent-files', parentFilesPath);
-  output('tested', tested);
-  output('tested-selections', testedSelections);
-  output('tested-parent-selections', testedParentSelections);
-  output('tested-files', testedFilesPath);
-  output('tested-parent-files', testedParentFilesPath);
-  output('base', decision.full ? '' : decision.base);
-  output('files', filesPath);
-  output('reason', reason);
-  output('go-packages', JSON.stringify(goPackages));
-  output('go-args', goArgs);
-  output('go-reason', goResult ? goResult.reason : '');
+  const outputs = {
+    full: String(decision.full || Boolean(selection.shared)),
+    jobs: JSON.stringify(selection.jobs),
+    'wide-jobs': JSON.stringify(selection.wide),
+    selections: JSON.stringify(measured.selections),
+    'parent-selections': parentSelections,
+    'parent-files': parentFilesPath,
+    tested,
+    'tested-selections': testedSelections,
+    'tested-parent-selections': testedParentSelections,
+    'tested-files': testedFilesPath,
+    'tested-parent-files': testedParentFilesPath,
+    base: decision.full ? '' : decision.base,
+    files: filesPath,
+    reason,
+    'go-packages': JSON.stringify(goPackages),
+    'go-args': goArgs,
+    'go-reason': goResult ? goResult.reason : ''
+  };
+  for (const [name, value] of Object.entries(outputs)) output(name, value);
+  output('outputs-file', writeOutputs(env, outputs));
   console.log('Scope: ' + reason);
   if (!decision.full) console.log(files.length + ' changed file(s)' + (files.length ? ':\n  ' + files.slice(0, 200).join('\n  ') : ''));
   for (const job of config.jobs) {

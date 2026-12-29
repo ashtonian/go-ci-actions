@@ -39,4 +39,8 @@ else:
 items = s.manifests()
 assert {item['name'] for item in items} == {'round-trip', 'second-result'}, items
 assert {item['retention_days'] for item in items} == {1, 7}, items
+for item in items:
+    assert s.manifest(item['name']) == item, item
+assert s.manifest('never-uploaded') is None
+assert [item['name'] for item in s.manifests(name='round-trip')] == ['round-trip']
 print('native manifest reads: passed')

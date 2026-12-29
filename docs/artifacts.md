@@ -28,7 +28,11 @@ after its payload upload completes. Downloads verify size and SHA-256 first.
 | `run-attempt` | all | Highest attempt to consider; latest artifact per name wins |
 | `GITHUB_REPOSITORY_ID`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` | runner supplied | Numeric identity; must match the signed token |
 | `GITHUB_REPOSITORY`, `GITHUB_SHA` | runner supplied | Provenance recorded with the manifest |
-| `CI_ARTIFACT_TOOL` | exported by setup | Canonical Python CLI path for custom consumers |
+| `CI_ARTIFACT_TOOL` | exported by `artifact-setup` | Canonical Python CLI path for custom consumers |
+
+A step's `endpoint` or `bucket` input wins over the variable and applies to that
+step alone. `artifact-setup` is the exception: it exports the endpoint and
+bucket it resolved, with `CI_ARTIFACT_TOOL`, to the job's later steps.
 
 ## Dependencies
 
@@ -82,8 +86,7 @@ python3 "$CI_ARTIFACT_TOOL" download --run-id "$SOURCE_RUN_ID" \
 workflow, source/tree, run attempt and job conclusions through GitHub; possession
 of an archive does not prove a passing check. The `acceptance` action (README,
 Push acceptance) is such a consumer, for pull request validation receipts.
-Existing historical GitHub receipts may use a read-only fallback until their
-original expiry. New writes have one backend. `gh run download` does not retrieve SeaweedFS artifacts. Outside Actions,
+`gh run download` does not retrieve SeaweedFS artifacts. Outside Actions,
 operators use the deployment's authenticated S3 access and the summary's object
 URI; the workflow token itself is short lived and is never published.
 
@@ -137,8 +140,12 @@ backup or permanent release store.
 Gateway requests use 120-second socket deadlines and the GitHub OIDC token
 request a 30-second one. Each gateway request, including the token request in
 front of it, gets at most six attempts for transient errors (429, 500, 502,
-503, 504, timeouts and connection failures), waiting 1, 2, 4, 8 and 16 s
-between them, or the server's `Retry-After` when that is longer, up to 30 s.
+503, 504, timeouts, connection failures and an answer cut short mid-body,
+chunked or shorter than the `Content-Length` it declares), waiting 1, 2, 4, 8
+and 16 s between them, or the server's `Retry-After` when that is longer, up
+to 30 s. The error document of a 404 is read the same way, since its code
+tells a missing key (`NoSuchKey`: the run stored no such manifest) from any
+other 404, such as a missing bucket, which fails the request.
 GitHub's token service answers 503 for many seconds at a time; `@actions/core`
 retries it ten times. Each retried failure logs a line naming the request
 (`artifact: GitHub OIDC token request failed (HTTP 503); attempt 1 of 6,
@@ -146,7 +153,11 @@ retrying in 1 s`), and a final failure names the host that answered, so a
 token-service outage reads differently from a gateway one. The action
 subprocess has a 15-minute deadline.
 Transfers/extraction are capped at 50 GiB; document reads at 16 MiB and listings at
-10,000 manifests. A missing named artifact fails; an empty pattern/all listing
+10,000 manifests. A manifest's key carries its attempt and the hash of its
+name, so a named download lists the run's keys and fetches one manifest per
+attempt that stored the name, and `acceptance` reads its receipt with one
+request for the key of the run's final attempt; a pattern, an unnamed
+download and `list` fetch every manifest of the run. A missing named artifact fails; an empty pattern/all listing
 succeeds with no files, matching aggregation of optional producers.
 
 A 403 indicates identity, policy, audience or endpoint configuration; do not

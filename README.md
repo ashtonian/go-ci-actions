@@ -442,8 +442,18 @@ changed".
   once per `go-builds` configuration, unioned, and computes the affected
   packages: each package that holds a changed file,
   plus every package whose build or tests depend on one, across modules. A
-  file belongs to the package of its directory, of an ancestor whose
-  `testdata` tree holds it, or that embeds it. A package that fails to load is
+  file belongs to the package of its directory, or else of the nearest
+  ancestor whose `testdata` tree holds it, and to every package whose
+  `//go:embed` patterns cover it, its tests' patterns included, wherever
+  that package lives: a file two packages embed selects both, and so does a
+  file one package embeds from another's directory. A file that is there
+  belongs to the packages `go list` reports as embedding it. A removed file is
+  matched against the patterns themselves, as `go build` read them before:
+  each segment as Go's `path.Match` matches it, a directory's tree without
+  names that start with `.` or `_` (kept by `all:`), never a `.git`, `.hg`,
+  `.bzr` or `.svn` directory, and never below a directory that holds a
+  go.mod. Deleting an embedded file so selects its embedders. A package that
+  fails to load is
   always affected; one whose files the tags exclude is not broken. A test
   that reads a file outside its package at run time (`../../docs/*.md`)
   declares it in `go-owners`, which maps a glob to the package directories
@@ -457,11 +467,21 @@ changed".
 - **Binaries.** A job that tests built binaries (a compliance suite, a soak,
   a release snapshot) names them in `go-binaries` (`["./cmd/appd"]`,
   relative to `go-directory`) instead of `go`. It runs when a file the
-  binaries' build reads changed: the GoFiles, CgoFiles, SFiles, CFiles,
-  HFiles, SysoFiles and EmbedFiles of every package in their `go list -deps`
-  closure that lives in the checkout, their modules' go.mod and go.sum, and
-  go.work. A change to a test file or testdata does not select it; its own
-  harness goes in its `paths`. Every changed file counts, `go-ignore`d ones
+  binaries' build reads changed: the Go, cgo, C, C++, Objective-C, Fortran,
+  assembly, SWIG and `.syso` sources and the embedded files of every package
+  in their `go list -deps` closure that lives in the checkout, the
+  `default.pgo` beside each main package (the profile `-pgo=auto` builds
+  with, added, changed or removed), their modules'
+  go.mod and go.sum, and go.work. A source file beside such a package's
+  sources counts whether or not the build reads it now, so one that was
+  removed, or that a build constraint the change added excludes, still
+  selects the job. A removed file counts too when one of the package's embed
+  patterns covered it. A change to a test file or testdata does not select it;
+  its own harness goes in its `paths`. So does a file a C, cgo or assembly
+  source includes that `go list` names in no field: one of another extension
+  (`#include "table.inc"`) or outside the package's directory. `go build`
+  does not rebuild for a change to such a file either. Every changed file
+  counts, `go-ignore`d ones
   too, since a binary can embed a document. A full Go scope (a manifest, an
   unowned file, `go list` failing) or a closure that does not load selects it.
   Its selection is `"all"`: it checks the binaries whole. A job names `go` or
@@ -524,13 +544,7 @@ jobs:
         uses: ashtonian/go-ci-actions/acceptance@FULL_COMMIT_SHA
         with:
           mode: verify
-          required: ${{ steps.scope.outputs.jobs }}
-          base: ${{ steps.scope.outputs.base }}
-          selections: ${{ steps.scope.outputs.selections }}
-          parent-selections: ${{ steps.scope.outputs.parent-selections }}
-          tested: ${{ steps.scope.outputs.tested }}
-          tested-selections: ${{ steps.scope.outputs.tested-selections }}
-          tested-parent-selections: ${{ steps.scope.outputs.tested-parent-selections }}
+          scope: ${{ steps.scope.outputs.outputs-file }}
           variables: ${{ toJSON(vars) }}
   test:
     needs: scope
@@ -570,8 +584,7 @@ Outputs: `full` (`true` when every job and package is in scope), `jobs` (JSON
 array of the selected job IDs, in `jobs` order), `wide-jobs` (the selected
 jobs that check every package), `selections` (JSON object of each selected
 job to what it checks: the affected Go packages its patterns match, as import
-paths, or `"all"` for a job that checks everything or has no Go patterns;
-pass it to acceptance verify), `parent-selections` and `parent-files` (on a
+paths, or `"all"` for a job that checks everything or has no Go patterns), `parent-selections` and `parent-files` (on a
 push of a merge commit, the same measured from the merge's first parent, as
 the pull request's run measured them; empty otherwise or when that
 measurement fails), `tested`, `tested-selections`, `tested-parent-selections`,
@@ -586,7 +599,9 @@ per line; empty for a full run), `reason`,
 the package directories to check relative to the module, `"./..."` for all;
 modules with nothing affected are absent), `go-args` (the affected packages'
 import paths, space-separated, or each module's `path/...` when every package
-is in scope) and `go-reason`. `go-args` runs from `go-directory` as one `go
+is in scope), `go-reason` and `outputs-file` (the path of a JSON file holding
+every other output by name, for acceptance verify's `scope` input in the same
+job). `go-args` runs from `go-directory` as one `go
 test` across a workspace's modules. Both forms name packages, which puts `go
 test` in package list mode: it caches test results, so with the remote cache
 an affected package whose test inputs did not change replays from cache
@@ -686,7 +701,7 @@ the staging push's run checked.
      passed left nothing of the commit unchecked.
 
   `required` and `selections` are the push's own scope (the scope action's
-  `jobs` and `selections` outputs). Reuse is per job: `remaining` lists the
+  `jobs` and `selections` outputs, which `scope` supplies). Reuse is per job: `remaining` lists the
   required jobs the push still runs (a job the pull request skipped, such as a
   heavy suite it runs only with `full-ci`, failed, or checked less), so the
   rest are skipped even when some must run; `reused` is true when none
@@ -760,22 +775,35 @@ costs the run lookup, one `git/commits` read per trunk commit back to the
 run's (at most 100, within 60 seconds), one compare and three single-commit
 fetches, on pushes of merges only.
 
-**Compute `required`, `selections` and `parent-selections` with the scope
-action and pass its `base`.** On a push of a merge, the scope action measures
+**Pass the scope action's `outputs-file` as `scope`.** That one input gives
+verify `required` (the scope's `jobs`), `base`, `selections`,
+`parent-selections` and the three `tested` values. It is a file because an
+input travels in one environment string, which Linux caps at 128 KiB, and the
+selections of a workspace with hundreds of packages outgrow that; the file is
+written to the runner's temporary directory, so verify runs in the scope
+step's job. On a push of a merge, the scope action measures
 the change twice over the same checkout: from `base` (`selections`, `files`)
 and from the merge's first parent, as the pull request's run did
 (`parent-selections`, `parent-files`), and, when another merge landed first,
 from the tree the run checked and the commit it merged into (`tested-*`),
-loading the Go package graph once. Pass `tested`, `tested-selections` and
-`tested-parent-selections` to verify as well. A
+loading the Go package graph once. A
 job that narrows its work some other way (a step that runs only some checks,
 a render of only the affected apps) derives `selections` from `files`,
 `parent-selections` from `parent-files`, `tested-selections` from
 `tested-files` and `tested-parent-selections` from `tested-parent-files` with
-the same code. Without
+the same code. Such a workflow leaves `scope` unset and passes `base`,
+`tested` and its four selections as the inputs of those names: they are one
+measurement, and verify fails the step when one of them is set beside
+`scope`, because its own selection compared with the scope's wider one would
+reuse a job that checked less. `required` alone may be set beside `scope`,
+and then takes the place of the scope's `jobs`. Without
 `selections`, verify ignores `base` and requires the merge's parent to have a
-green run. With `base` empty, as when the scope selected every job, each
-selection is `"all"` and needs an `"all"` from the parent. A failure with no
+green run. With `base` empty, as when the scope had no commit to measure from
+(no green run on the branch, or a full run was requested), each selection is
+`"all"` and needs an `"all"` from the parent, and verify looks for no green
+run: `required` then leaves no job out for a base to vouch for.
+A workflow that derives `required` names every job whenever the scope's
+`full` is `true`. A failure with no
 input change (a flaky test, a new vulnerability advisory) is in no scope; the
 nightly full run catches it.
 
@@ -790,9 +818,60 @@ on a dispatch as well.
 shows, read from the workflow file in the push's checkout (the same tree):
 a job's `name`, or its ID when unset, with matrix values appended,
 `name (a, b)`, and the jobs a reusable-workflow call runs, `name / job`. A
-`name` holding an expression matches by its literal prefix; one that is only
-an expression could be any job's. A shown name two job IDs could both have
-is evidence for neither, so give each job a distinct literal prefix.
+`name` holding an expression matches by its literal prefix. A shown name two
+job IDs could both have is evidence for neither, so give each job a distinct
+literal prefix. A job key may be quoted, and an anchor or a tag on the key's
+line leaves the job readable.
+
+A job whose name is not read could show as any name, so a name the run shows
+for another job of the workflow is evidence for neither of the two. Write the
+jobs verify reuses as block mappings with a one-line `name`. A name is not
+read when:
+
+- the `name` is empty or only an expression;
+- the `name`, or the ID of a job without one, is written without quotes and
+  YAML may read it as something other than text: a null (`~`, `null`), a
+  boolean (`true`, `yes`, `on`, `off`), a number (`1.10`, `0x1F`) or a date.
+  Quoted (`name: "1.10"`, `"yes":`), it is the text it quotes;
+- the `name` runs past its line, sits on the line below its key, sits behind
+  an anchor or a tag, or is written twice in the job;
+- the job is written on its key's line (`build: {runs-on: x}`,
+  `deploy: *build`), or an anchor or a tag stands alone on a line directly
+  under it;
+- the job has no `name` and holds a merge key (`<<:`), which may give it one;
+- a key of the job holds an escape the reader does not decode (`"\x41"`).
+
+The file must read whole, as one document whose `jobs` is a block mapping. A
+value takes the lines indented under its key, and a closing bracket alone at
+the key's indent. A file is not read whole when:
+
+- `jobs` or a job's ID is written twice, a merge key (`<<:`) sits among the
+  jobs' keys, or a key at the top level or among them holds an escape the
+  reader does not decode;
+- a line anywhere is one the reader cannot place: an explicit entry
+  (`? key`, `: value`), a key that is an alias or a flow collection
+  (`*a : x`, `[a, b]: x`), or text after an anchor or a tag that stands alone
+  on its line;
+- a scalar or a flow collection starts on a line below its key or dash after
+  a comment in the first column, which one parser reads as taking the lines
+  after it;
+- a value starts with a `-`, `?` or `:` indicator or holds an entry
+  (`needs: - build`, `env: A: 1`), which YAML refuses or reads as a
+  collection;
+- a quote or a bracket is still open over a line indented no deeper than its
+  key, which YAML parsers read as the rest of the value or refuse;
+- it holds what some parsers read as a line break and others as text: a
+  carriage return that no line feed follows, or U+0085, U+2028 or U+2029;
+- it is more than one plain document: a second `---` or `...`, a directive,
+  or anything but a comment after the `---`.
+
+It may then hold jobs the reader does not list, so no shown name is evidence
+for any of its jobs and verify reuses nothing. `scope` reads `history-jobs`
+names by the same rules, takes no run of such a file as green, and warns that
+the file `is not read whole`. Neither refuses a job ID such a file does not
+list as one it does not define. A `jobs` written as a flow mapping
+(`jobs: {build: {…}}`) or as an alias lists no job, so none of its jobs is
+reused.
 
 Tree equality covers the workflow file and everything else in the repository.
 Repository variables are compared through their digest; secrets, the runner
@@ -842,7 +921,8 @@ only its jobs decide.
 
 Inputs: `mode` (`record` or `verify`, required), `results` (record:
 `toJSON(needs)`), `path` (`.`, the checkout's directory, as for scope),
-`required` (verify: a JSON array or one job ID per line), `base` (verify: the
+`scope` (verify: the scope's `outputs-file` output, which supplies the next
+seven; only `required` may be set beside it), `required` (verify: a JSON array or one job ID per line), `base` (verify: the
 scope's `base` output), `selections`, `parent-selections`, `tested`,
 `tested-selections` and `tested-parent-selections` (verify: the scope's
 outputs of those names; `tested` needs the other two), `variables` (`toJSON(vars)`, default `{}`;
@@ -861,8 +941,8 @@ write` for the artifact gateway and `CI_ARTIFACT_ENDPOINT` (a repository
 secret). Outputs (verify): `reused`, `remaining` (JSON array of the required
 jobs to run; the scope job's `jobs` output is `remaining || scope.jobs`,
 since verify does not run on pull requests), `reason` and `green_base`
-(`true`, `false`, or empty when unscoped or when verify stopped before
-asking).
+(`true`, `false`, or empty when unscoped, when the scope gave no base, or when
+verify stopped before asking).
 
 **Upgrading from v1.12.0.** Receipts are version 2: a v1.13.0 verify does not
 reuse a pull request run recorded by an older record, so the first merge of
@@ -871,8 +951,10 @@ record's `selections` input, pass verify `parent-selections`, and give the
 verify job `contents: read`. A caller that derives its own selections
 computes `parent-selections` from the scope's `parent-files`.
 
-Lookups share a 100-second deadline, with 10-second API timeouts, a 4 MiB API
-document limit, a 128 KiB receipt limit and at most 1,000 jobs per run.
+GitHub API lookups share a 100-second deadline, with 10-second timeouts, a
+4 MiB document limit and at most 1,000 jobs per run. The receipt, at most
+128 KiB, is read from the artifact store under that client's own
+[retries and timeout](docs/artifacts.md).
 `history-jobs` changes the green-base lookup from successful runs to
 completed ones and adds one jobs listing per run on `base` (`GET
 actions/runs/<id>/jobs?filter=latest`, 100 a page), newest first until one
@@ -881,15 +963,16 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
 
 - `no push of <sha> to another branch, and no pull request or dispatched run of <head>, validated it`:
   the merge was neither staged and validated on a branch of its own nor a
-  merge commit of a tested head. For a release, the CI workflow's acceptance
-  job did not record on the push to `release-merge/**`.
+  merge commit of a tested head. For a release, the CI workflow did not run
+  on the push to `release-merge/**`.
 - `the staged run checked <sha>, not the pushed commit <sha>`: a staged run's
   receipt names another commit than the one this push lands.
 - `checked the merge of <head> into <sha>, not into this push's parent`: the
   base moved after the pull request's last run (another pull request merged
   first), so its run did not check this tree's base, and verify had no
-  `tested` for it: the caller does not pass the scope's `tested` outputs, or
-  the scope's log says why it rebuilt nothing (`No tested merge`). With
+  `tested` for it: the caller passes neither `scope` nor the scope's `tested` outputs, or
+  the scope's log says why it rebuilt nothing (`Tested merge: <reason>`, or
+  the notice `No tested merge`). With
   `, and the scope rebuilt the merge into <sha> for run <id>` the scope
   picked another run or base than the receipt names, as when GitHub made the
   run's merge before the trunk moved again and created the run later.
@@ -905,12 +988,20 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
   behind the default branch, so the merge's tree differs.
 - `older than max-age-hours`: the pull request sat longer than
   `max-age-hours`.
+- `has no receipt, or one that has expired`: the run's acceptance job did not
+  record (it did not run, or record refused a failed job), or the receipt is
+  past its seven days.
 - `the push runs <jobs>`: GitHub shows those jobs did not pass in the run
   (skipped, failed, absent) or the parent's scope selected less for them
   than the push needs; `job names the run cannot tell apart` adds that two
   jobs' shown names collide.
 - `workflow_dispatch takes inputs`: a dispatched run is not reused in this
   workflow.
+- `is not read whole`: the workflow file, or with `history-jobs` the history
+  workflow's, is one the job-name reader does not read whole, for a reason
+  listed under Job names above, so no job a run shows is known to be one of
+  its jobs. verify says so before it asks GitHub anything. Write that part as
+  plain block entries.
 - `has no green run of <file>`: the scope's base did not pass that workflow
   (re-run its trunk run, or wait for the next push). If `<file>` runs only on
   pull requests, it never has one: set `history-workflow` to the workflow
@@ -968,7 +1059,11 @@ and `token` (`github.token`; needs `actions: read`). Outputs: `passed`,
 `passed-jobs` (JSON array of the named jobs that passed) and `reason` (each
 job's decision), which the log repeats. A job that gates on one of several
 names reads `contains(fromJSON(needs.history.outputs.passed-jobs), 'soak')`. It makes at most `lookback + 1` API calls,
-each with a 10-second timeout.
+each with a 10-second timeout. A call that fails in transit, times out or is
+answered 429, 500, 502, 503 or 504 is made up to three times, 1 s and then
+2 s apart, or after the server's `Retry-After` when that is longer and at
+most 10 s; each retry logs a line. `scope` reads the run history through the
+same client.
 
 ## Go's next release
 
@@ -1051,26 +1146,97 @@ this asks the site's runner label service, which serves the labels of the
 runner sets that exist now for one repository: its own and its
 organization's.
 
-It reads every workflow in `workflows` (`.github/workflows`):
+It reads every workflow in `workflows` (`.github/workflows`), and fails when
+that directory is missing or holds no `*.yml` or `*.yaml` file, so a wrong
+path cannot pass as a check:
 
-- `runs-on` as a label, a flow or block list, or `labels:` beside a `group:`;
-- in an expression, each string literal that is a result
-  (`vars.RUNNER || 'arc-x'`, `cond && 'arc-a' || 'arc-b'`), not an operand
-  (`github.event_name == 'push'`), and each item of a literal JSON array
-  (`fromJSON('["arc-a","macos-latest"]')`);
-- through `${{ matrix.KEY }}`, the matrix's values for `KEY` and its
-  `include` entries';
+- `runs-on` as a label, a list of labels, or `labels:` beside a `group:` (a
+  runner group alone names no label to check);
+- in an expression, each string literal and matrix property the expression
+  may evaluate to. The expression is parsed as GitHub parses it: `a || b`
+  gives either, `a && b` gives `b`, `case(c, x, d, y, z)` gives `x`, `y` or
+  `z`, and a comparison, a negation or any other function gives a value of
+  its own, so its operands and arguments name nothing.
+  `matrix.arm && 'arc-arm64' || vars.RUNNER || 'arc-amd64'` names `arc-arm64`
+  and `arc-amd64`; `matrix.os == 'linux' && 'arc-x' || matrix.runner` names
+  `arc-x` and the matrix's runners. `fromJSON` gives what its argument does,
+  read as the JSON it holds (`fromJSON('["arc-a","macos-latest"]')`,
+  `fromJSON(vars.RUNNER || '"arc-a"')`, `fromJSON(matrix.runner)`). Outside
+  `fromJSON` a string is one label, as GitHub takes it:
+  `vars.RUNNER || '["arc-a"]'` names the label `["arc-a"]`;
+- through `matrix.KEY` or `matrix['KEY']`, the matrix's values for `KEY` and
+  its `include` entries', each a label, a list or a `labels:` mapping;
+  through `matrix.KEY.PROPERTY` that property of each, and through
+  `matrix.KEY[0]` that item of each list. A property matches its key
+  whatever the case, as GitHub's expressions do. A matrix, an axis or an
+  `include` made by an expression is read by the JSON list or object
+  `fromJSON` is given in its text
+  (`runner: ${{ fromJSON('["arc-a","arc-b"]') }}`);
 - the inputs named `runner` or `*-runner` of a reusable workflow call, and the
-  defaults of such inputs in `workflow_call`.
+  defaults of such inputs in `workflow_call`. An input is a string, so a list
+  of labels is passed as JSON (`runner: '["self-hosted","arc-a"]'`) and read
+  as that, also where the string is a literal of an expression or a matrix
+  value; `runs-on` itself is not.
 
-A `runs-on` mapping, block or flow (`{group: g, labels: [a]}`), contributes
-its `labels`; a runner group alone names no label to check. Result literals
-count inside parentheses too (`(c && 'arc-a') || 'arc-b'`).
+Each is read in whichever YAML style it is written: block or flow, on its
+key's line, below it or over several lines, quoted, or as a block scalar
+(`>-`). A value behind an anchor (`runs-on: &pool arc-x`) is read without it,
+and an alias (`runs-on: *pool`) as what the nearest anchor of that name above
+it holds.
 
 A label passes when the list holds it, when it is a GitHub-hosted image
 (`ubuntu-*`, `windows-*`, `macos-*`), or when it matches an `allow` pattern.
-Anything else is an error annotated at its line. An expression with no
-literal (`${{ inputs.runner }}`) is checked where its value is written.
+Anything else is an error annotated at its line. These name no label in the
+workflow's text, and nothing is checked for them:
+
+- an empty string (`default: ''`);
+- a context other than the matrix (`${{ inputs.runner }}`,
+  `${{ vars.RUNNER }}`). An input is checked where a workflow in `workflows`
+  passes it or declares its default; a variable is in no workflow file;
+- a label built around an expression (`arc-${{ matrix.size }}`) or by a
+  function (`format('arc-{0}', matrix.size)`);
+- what an index or a property takes from a `fromJSON` result
+  (`fromJSON(vars.RUNNERS)[0]`), and a matrix property whose key is itself an
+  expression (`matrix[inputs.key]`) or every property (`matrix.*`);
+- a matrix made when the workflow runs: a `strategy` or an `include` entry
+  that is an expression, and a matrix, an axis or an `include` whose
+  expression gives `fromJSON` no literal
+  (`matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}`).
+
+An expression is read by its syntax alone, and nothing is evaluated:
+`'arc-a' || 'arc-b'` names both labels, a value that `exclude` removes still
+counts, and a context or function GitHub does not know (`matrx.runner`)
+names nothing.
+
+A place the check does not read gets a warning annotated at its line, naming
+the job or input, or `jobs` or the workflow where none of it is read, and the
+labels named there are not checked; the step still fails on any label it does
+read. Not read are:
+
+- a value behind a tag (`!!str arc-x`);
+- a mapping that holds a merge key (`<<: *defaults`), a key written twice, or
+  an anchor or a tag alone on a line;
+- an alias with no anchor of its name above it, or whose nearest one may be in
+  text that is itself not read;
+- an anchor or alias name with a character other than a letter, a digit, `-`
+  or `_`, where YAML versions end the name differently;
+- a flow collection holding an expression without quotes
+  (`[self-hosted, ${{ matrix.arch }}]`): quote it;
+- a plain or quoted scalar with a blank line inside it, a plain scalar with
+  text after a comment, a block scalar that keeps its last line break (`|`,
+  `>`, `|+`) and ends the file without one, which parsers read differently,
+  and a double-quoted escape that JSON lacks (`"\x41"`);
+- a value with an expression GitHub reads as none, alone or inside a label:
+  one that is no expression (`matrix.os = 'linux'`), is empty (`${{ }}`) or
+  does not end. GitHub refuses the workflow for it;
+- a matrix property an expression reads that two keys spell, differing by
+  case alone; what `fromJSON` is given, a literal or a matrix value, when it
+  is no JSON; and a `runner` input that starts as JSON (`[`, `{`, `"`) and is
+  none;
+- the jobs of a file that is not read whole, by the rules under Job names in
+  [Push acceptance](#push-acceptance), and all of the file unless the doubt
+  is among the jobs' keys alone. A file or a `jobs` written as a flow mapping
+  is read here.
 
 The list comes from `labels-file` when given, else from the runner label
 service: `endpoint`, else the runner's `CI_RUNNER_LABELS_URL`, else
@@ -1086,6 +1252,7 @@ Failure modes, and what each does:
 | Case | Result |
 |---|---|
 | A workflow names a label the list lacks | an error annotation at its line; the step fails |
+| A workflow holds YAML or an expression the check does not read where a label may be named | `::warning file=…,line=…::<place> holds YAML or an expression this does not read, so the runner labels named there are not checked`; the step's result is that of the labels it read |
 | The service refuses, times out, redirects, answers non-`200`, oversized or malformed | `::warning::runner label check skipped: <why>`, `checked=false`, the step passes |
 | No source: no input, variable or bundle entry (a GitHub-hosted runner, a host outside the cluster) | the same warning, naming what is missing |
 | The runner's own URL is malformed | the same warning: it is the runner's to fix, not the change's |
@@ -1158,7 +1325,12 @@ the merge the scope rebuilt for that run; a scenario runs the real scope
 action over a Go module whose trunk moved during the run. `test/scope.test.cjs` rebuilds such a merge over a real
 repository whose main moved after the run started. A scenario runs the real scope
 action for the pull request and the push and checks that the push's
-`parent-selections` equal the pull request's `selections`. The smoke job runs
+`parent-selections` equal the pull request's `selections`, then passes the
+push's `outputs-file` to verify as `scope`. `test/fixtures/job-names.json`
+states the job-name rules once (workflow texts with the names each job shows
+as, and job lists with the IDs that passed); this suite and
+`test/scope.test.cjs` both load it, so a case added for one reader binds the
+other. The smoke job runs
 it.
 `test/runner_labels_test.py` covers every place a workflow names a runner, the
 scoped and per-scope label files, and that a missing, failing or malformed
@@ -1176,7 +1348,10 @@ its lockfile and runs its tests (`npm test` there), then the packaged action's
 `check-config` over a recorded Go workspace. The history tests cover already-passed's decision over earlier runs and the
 packaged action against a stub API. The buildx-cache tests cover the tag per
 ref and platform, the GitHub-cache fallback, input validation, and the
-packaged action refusing a multi-platform cache on a two-node builder. The scope tests cover globs, Go package
+packaged action refusing a multi-platform cache on a two-node builder; the
+history tests also cover the API client's retries against a local server
+that drops the connection, answers 429, 500, 502, 503 and 504 with and
+without `Retry-After`, redirects, and refuses with 403 and 404. The scope tests cover globs, Go package
 patterns, configuration errors, each event's base, job selection, and the
 packaged action over real shallow clones (a pull request merge whose base it
 fetches, a push against a stubbed green run, every fallback to a full run,
@@ -1184,7 +1359,10 @@ Go jobs narrowed to affected packages, and history runs judged by
 `history-jobs`: a run failed outside the named jobs, a named job failed,
 cancelled or skipped, a rerun that passed, and an undefined ID). The affected-package tests run real
 `go list` over a three-module workspace: reverse dependencies across modules
-and through external tests, testdata and embedded files, build tags, packages
+and through external tests, testdata, files embedded by one package or two
+from any directory, removed files matched against embed patterns (the
+pattern table is also put to Go's own `path.Match`), a binary's
+removed sources and embeds and its profile, build tags, packages
 that fail to load, and every case that affects every package. They need Go on
 PATH, so the smoke job runs them after setup; outside Actions they skip without
 Go.

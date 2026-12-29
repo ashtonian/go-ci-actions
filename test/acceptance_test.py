@@ -1,3 +1,4 @@
+import http.client
 import http.server
 import importlib.util
 import io
@@ -198,6 +199,20 @@ class Harness(unittest.TestCase):
         run.update(fields)
         return run
 
+    def through_scope(self, **outputs):
+        """The inputs in force, with those the scope action measures given as its outputs in the one scope input."""
+        measured = {name: os.environ.get("INPUT_" + name.replace("-", "_").upper(), "")
+                    for name in acceptance.SCOPE_OUTPUTS}
+        scope = {"full": "false", "reason": "measured", **{acceptance.SCOPE_OUTPUTS[name]: value for name, value in measured.items()},
+                 **outputs}
+        return {**{"INPUT_" + name.replace("-", "_").upper(): "" for name in measured}, "INPUT_SCOPE": self.scope_file(scope)}
+
+    def scope_file(self, document):
+        """A file as the scope action's outputs-file output names, holding the document."""
+        path = Path(tempfile.mkdtemp(dir=self.root)) / "outputs.json"
+        path.write_text(document if isinstance(document, str) else json.dumps(document))
+        return str(path)
+
     def verify(self, env=None, runs=None, receipt=None, trunk=None, jobs=None, commits=None):
         receipt = self.receipt() if receipt is None else receipt
         api = FakeAPI([self.run_record()] if runs is None else runs, [self.trunk_run()] if trunk is None else trunk,
@@ -248,6 +263,26 @@ class AcceptanceTests(Harness):
         self.assertEqual(uploaded["body"]["source"]["sha"], self.fixture.pull_merge)
         self.assertEqual((uploaded["retention"], uploaded["missing"]), (7, "error"))
 
+    def test_recording_and_reading_a_receipt_leave_the_jobs_later_steps_unconfigured(self):
+        buckets = []
+
+        class Store:
+            def __init__(self):
+                buckets.append(os.environ["CI_ARTIFACT_BUCKET"])
+
+            def manifest(self, *_):
+                return None
+
+        step = {"INPUT_ENDPOINT": "https://artifacts.example.test", "INPUT_BUCKET": "step-bucket",
+                "GITHUB_ENV": str(self.root / "github-env")}
+        (self.root / "github-env").write_text("")
+        with patch.dict(os.environ, step), patch.object(acceptance.artifact, "Store", Store), \
+                patch.object(acceptance.artifact, "upload", lambda *_args, **_kwargs: None):
+            self.checked_out(self.fixture.pull_merge, lambda: acceptance.record(self.pull_env()))
+            self.assertIsNone(acceptance.fetch_receipt({"id": 41, "run_attempt": 1}, "acceptance"))
+        self.assertEqual(buckets, ["step-bucket", "step-bucket"])
+        self.assertEqual((self.root / "github-env").read_text(), "")
+
     def test_the_pull_requests_validation_of_this_merge_is_reused(self):
         (reused, reason), api = self.verify()
         self.assertTrue(reused, reason)
@@ -297,6 +332,23 @@ class AcceptanceTests(Harness):
                 (reused, reason), _ = self.verify(**case)
                 self.assertFalse(reused, reason)
                 self.assertIsNone(self.verdict.remaining, "every required job runs")
+
+    def test_a_receipt_the_store_cuts_short_is_evidence_unavailable(self):
+        def cut_short(run, name):
+            raise http.client.IncompleteRead(b"")
+
+        api = FakeAPI([self.run_record()], [self.trunk_run()], self.commits, self.jobs)
+        verdict = acceptance.verify(self.push_env(), api=api, receipts=cut_short, now=lambda: NOW)
+        self.assertFalse(verdict.reused, verdict.reason)
+        self.assertIn("acceptance evidence unavailable (IncompleteRead", verdict.reason)
+        self.assertIsNone(verdict.remaining, "every required job runs")
+
+    def test_recording_a_receipt_the_store_cuts_short_ends_the_step_with_one_line(self):
+        with patch.object(acceptance, "main", side_effect=http.client.IncompleteRead(b"", 30)), \
+                patch("sys.stderr", io.StringIO()) as stderr, self.assertRaises(SystemExit) as stopped:
+            acceptance.cli()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(stderr.getvalue(), "acceptance failed: IncompleteRead(0 bytes read, 30 more expected)\n")
 
     def test_a_receipt_names_a_commit_github_shows_as_this_merge_checked_before_the_run(self):
         # The receipt is written by a job of the pull request run, so its
@@ -372,6 +424,70 @@ class AcceptanceTests(Harness):
                 self.assertIn(mentioned, reason)
                 self.assertEqual(self.verdict.remaining, remaining)
 
+    def test_the_scope_input_supplies_what_scope_measured(self):
+        everything = json.dumps({"scope": "all", "lint": "all", "image": "all", "go": "all"})
+        for required, expected in [('["lint"]', []), ('["lint", "image"]', ["image"]), ("[]", [])]:
+            with self.subTest(required=required), patch.dict(os.environ, {"INPUT_REQUIRED": required, "INPUT_SELECTIONS": everything}):
+                separate, _ = self.verify()
+                with patch.dict(os.environ, self.through_scope()):
+                    self.assertEqual(os.environ["INPUT_REQUIRED"], "")
+                    together, _ = self.verify()
+                self.assertEqual(together, separate)
+                self.assertEqual(self.verdict.remaining, expected)
+
+    def test_required_beside_scope_takes_the_place_of_its_jobs(self):
+        everything = json.dumps({"scope": "all", "lint": "all", "image": "all", "go": "all"})
+        with patch.dict(os.environ, {"INPUT_REQUIRED": '["lint", "image"]', "INPUT_SELECTIONS": everything}):
+            with patch.dict(os.environ, {**self.through_scope(), "INPUT_REQUIRED": "lint"}):
+                (reused, reason), _ = self.verify()
+        self.assertTrue(reused, reason)
+        self.assertEqual(self.verdict.remaining, [])
+
+    def test_a_measured_input_beside_scope_fails_the_step(self):
+        # The pull request run checked one package of two. The caller's own
+        # selections beside the scope's parent-selections ("all") would reuse it.
+        narrowed = json.dumps({"lint": ["example.test/a", "example.test/b"]})
+        values = {"base": self.fixture.base, "selections": narrowed, "parent-selections": narrowed, "tested": "{}",
+                  "tested-selections": "{}", "tested-parent-selections": "{}"}
+        self.assertEqual(sorted(values), sorted(acceptance.MEASURED))
+        with patch.dict(os.environ, {"INPUT_REQUIRED": '["lint"]', "INPUT_SELECTIONS": json.dumps({"lint": "all"}),
+                                     "INPUT_PARENT_SELECTIONS": json.dumps({"lint": "all"})}):
+            scope = self.through_scope()
+        for name, value in values.items():
+            with self.subTest(name=name), patch.dict(os.environ, {**scope, "INPUT_" + name.replace("-", "_").upper(): value}), \
+                    self.assertRaisesRegex(ValueError, f"so {name} cannot be set beside it"):
+                self.verify()
+
+    def test_a_scope_input_that_is_not_a_scope_steps_outputs_file_fails_the_step(self):
+        cases = ["null", "{}", "[]", '"jobs"', "{not json", json.dumps({"jobs": ["lint"]}), json.dumps({"jobs": ""}),
+                 json.dumps({"jobs": '["lint"]', "base": 1}), json.dumps({"base": self.fixture.base})]
+        paths = [self.scope_file(document) for document in cases]
+        # The outputs themselves, as toJSON(steps.scope.outputs) would pass them, are no path.
+        paths += [str(self.root / "missing.json"), str(self.root), json.dumps({"jobs": '["lint"]'})]
+        for path in paths:
+            # Even when every measured input is given beside it.
+            with self.subTest(path=path), patch.dict(os.environ, {"INPUT_SCOPE": path}), \
+                    self.assertRaisesRegex(ValueError, "scope must be the outputs-file output"):
+                self.verify()
+        with patch.object(acceptance, "MAX_SCOPE_DOCUMENT", 8), patch.dict(os.environ, self.through_scope()), \
+                self.assertRaisesRegex(ValueError, "oversized"):
+            self.verify()
+
+    def test_the_scope_file_carries_selections_no_step_input_could(self):
+        # Linux refuses an environment string over 128 KiB, which is what an input is.
+        packages = [f"example.com/m/internal/package{index:05d}" for index in range(20000)]
+        selections = json.dumps({"lint": packages, "test": packages})
+        self.assertGreater(len(selections), 8 * 128 * 1024)
+        with patch.dict(os.environ, {"INPUT_SELECTIONS": selections, "INPUT_PARENT_SELECTIONS": selections}):
+            with patch.dict(os.environ, self.through_scope()):
+                (reused, reason), _ = self.verify()
+        self.assertTrue(reused, reason)
+        self.assertEqual(self.verdict.remaining, [])
+        for name, value in [("jobs", '["lint", 2]'), ("selections", '["go"]'), ("base", "abc"), ("tested", '["run"]')]:
+            with self.subTest(output=name), patch.dict(os.environ, self.through_scope(**{name: value})), \
+                    self.assertRaises(ValueError):
+                self.verify()
+
     def test_verify_outputs_the_jobs_the_push_still_runs(self):
         cases = [
             ('["lint", "image"]', acceptance.Verdict(False, "no receipt"), '["image", "lint"]'),
@@ -380,14 +496,19 @@ class AcceptanceTests(Harness):
             ("", acceptance.Verdict(False, "unscoped"), ""),
         ]
         for required, verdict, remaining in cases:
-            with self.subTest(verdict.reason):
-                outputs = self.root / ("outputs-" + verdict.reason)
-                with patch.dict(os.environ, {"INPUT_MODE": "verify", "INPUT_REQUIRED": required, "GITHUB_OUTPUT": str(outputs)}), \
-                        patch.object(acceptance, "verify", lambda env: verdict):
-                    acceptance.main()
-                lines = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
-                self.assertEqual(lines["remaining"], remaining)
-                self.assertEqual(lines["reused"], str(verdict.reused).lower())
+            for form in ("required", "scope"):
+                if form == "scope" and not required:
+                    continue
+                with self.subTest(verdict.reason, form=form):
+                    outputs = self.root / f"outputs-{form}-{verdict.reason}"
+                    with patch.dict(os.environ, {"INPUT_REQUIRED": required}):
+                        inputs = {"INPUT_REQUIRED": required} if form == "required" else self.through_scope()
+                    with patch.dict(os.environ, {"INPUT_MODE": "verify", "GITHUB_OUTPUT": str(outputs), **inputs}), \
+                            patch.object(acceptance, "verify", lambda env: verdict):
+                        acceptance.main()
+                    lines = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+                    self.assertEqual(lines["remaining"], remaining)
+                    self.assertEqual(lines["reused"], str(verdict.reused).lower())
 
     def test_invalid_inputs_fail_the_step(self):
         cases = [("INPUT_REQUIRED", value) for value in ('{"lint": 1}', '["lint", 2]', '[""]', "[not json")]
@@ -721,9 +842,12 @@ class AcceptanceTests(Harness):
         self.assertIn("connection refused", reason)
 
     def test_receipt_archive_holds_exactly_the_receipt(self):
+        asked = []
+
         class Store:
-            def manifests(self, run_id, attempt):
-                return [{"name": "acceptance", "key": "k", "size": 1, "sha256": "x"}]
+            def manifest(self, name, run_id, attempt):
+                asked.append((name, run_id, attempt))
+                return {"name": "acceptance", "key": "k", "size": 1, "sha256": "x"} if name == "acceptance" else None
 
         def fetch(files):
             def write(store, item, archive, max_bytes):
@@ -738,6 +862,8 @@ class AcceptanceTests(Harness):
         with patch.object(acceptance.artifact, "fetch", fetch({"acceptance.json": '{"version": 2}'})):
             self.assertEqual(acceptance.fetch_receipt(run, "acceptance", Store()), {"version": 2})
             self.assertIsNone(acceptance.fetch_receipt(run, "other", Store()))
+        final = (str(run["id"]), str(run["run_attempt"]))
+        self.assertEqual(asked, [("acceptance", *final), ("other", *final)], "the receipt of the run's final attempt, by name")
         with patch.object(acceptance.artifact, "fetch", fetch({"acceptance.json": "{}", "extra": "x"})), \
                 self.assertRaises(ValueError):
             acceptance.fetch_receipt(run, "acceptance", Store())
@@ -777,6 +903,17 @@ class MovedBaseTests(Harness):
         self.assertTrue(reused, reason)
         self.assertIn("which checked the merge into " + self.fixture.base, reason)
         self.assertEqual(self.verdict.remaining, [])
+
+    def test_the_scope_input_supplies_the_rebuilt_merge(self):
+        separate, _ = self.verify_landed()
+        with patch.dict(os.environ, self.through_scope()):
+            self.assertEqual(os.environ["INPUT_TESTED"], "")
+            together, _ = self.verify_landed()
+        self.assertEqual(together, separate)
+        self.assertTrue(together[0], together[1])
+        self.assertIn("which checked the merge into " + self.fixture.base, together[1])
+        with patch.dict(os.environ, self.through_scope(**{"tested-selections": ""})), self.assertRaises(ValueError):
+            self.verify_landed()
 
     def test_a_job_whose_inputs_differ_runs(self):
         cases = {
@@ -866,6 +1003,27 @@ class NamedJobTests(Harness):
         self.assertEqual(self.verdict.remaining, ["lint", "test"])
         self.assertIn("job names the run cannot tell apart", reason)
 
+    def test_a_workflow_not_read_whole_is_evidence_for_none_of_its_jobs(self):
+        hidden = "  ? hidden\n  : runs-on: ubuntu-latest\n"
+        cases = {
+            # A job behind an explicit key is one the outline does not list.
+            "a job the outline does not list": self.workflow + hidden,
+            "no job the outline lists": "on:\n  pull_request:\n  push:\njobs:\n" + hidden,
+            "a second document": self.workflow + "---\njobs:\n  other:\n    runs-on: ubuntu-latest\n",
+            "jobs a merge key may hold": self.workflow + "  <<: *more\n",
+            # Read as a line break, it would leave a file of two more jobs that is read whole.
+            "a carriage return alone, read as it is written": self.workflow + "  last: # a comment\r  hidden:\n    runs-on: ubuntu-latest\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                (self.repo / WORKFLOW).write_text(text)
+                (reused, reason), api = self.verify()
+                self.assertFalse(reused, reason)
+                self.assertIsNone(self.verdict.remaining)
+                self.assertEqual(reason, "ci.yml is not read whole (see Job names in the README), so no run of it is "
+                                         "evidence for its jobs: nothing is reused")
+                self.assertEqual(api.calls, [], "decided from the checkout")
+
 
 PIPELINE = """on: push
 jobs:
@@ -891,6 +1049,31 @@ class HistoryJobsTests(Harness):
     def judge(self, run, jobs):
         trunk = {"actions/workflows/trunk.yml/runs": [self.trunk_run(**run)]}
         return self.verify(trunk=trunk, jobs={**self.jobs, 30: [job(name, conclusion) for name, conclusion in jobs]})
+
+    def test_a_history_workflow_not_read_whole_has_no_green_run(self):
+        (self.repo / ".github" / "workflows" / "trunk.yml").write_text(PIPELINE + "  ? hidden\n  : runs-on: ubuntu-latest\n")
+        (reused, reason), api = self.judge({}, [("ci / lint", "success"), ("ci / test (go 1.25)", "success")])
+        self.assertFalse(reused, reason)
+        self.assertIsNone(self.verdict.green_base)
+        self.assertEqual(reason, "trunk.yml is not read whole (see Job names in the README), so no run of it is "
+                                 "evidence for its jobs: nothing is reused")
+        self.assertEqual(api.calls, [])
+        # An ID the outline does not list may be the hidden job's: it is not refused.
+        with patch.dict(os.environ, {"INPUT_HISTORY_JOBS": "ci\nhidden\n"}):
+            (reused, unlisted), _ = self.judge({}, [])
+        self.assertFalse(reused)
+        self.assertEqual(unlisted, reason)
+        # Nor is one refused that a carriage return alone, read as a line break, would leave undefined.
+        (self.repo / ".github" / "workflows" / "trunk.yml").write_text(PIPELINE + "  last: # a comment\r  other:\n    runs-on: x\n")
+        with patch.dict(os.environ, {"INPUT_HISTORY_JOBS": "ci\nmissing\n"}):
+            (reused, unlisted), _ = self.judge({}, [])
+        self.assertFalse(reused)
+        self.assertEqual(unlisted, reason)
+        (self.repo / ".github" / "workflows" / "trunk.yml").write_text(PIPELINE + "  ? hidden\n  : runs-on: ubuntu-latest\n")
+        # Without history-jobs a run of it is green by its conclusion, whatever the file holds.
+        with patch.dict(os.environ, {"INPUT_HISTORY_JOBS": ""}):
+            (reused, reason), _ = self.judge({}, [])
+        self.assertTrue(reused, reason)
 
     def test_a_history_run_is_green_by_its_named_jobs(self):
         cases = [
@@ -966,54 +1149,45 @@ class ActionTests(unittest.TestCase):
 
 
 class WorkflowOutlineTests(unittest.TestCase):
+    # test/fixtures/job-names.json states the job-name rules once, for these
+    # readers and for lib/scope.cjs and lib/history.cjs.
+    JOB_NAMES = json.loads((Path(__file__).parent / "fixtures" / "job-names.json").read_text(encoding="utf-8"))
+
+    @staticmethod
+    def pattern(document):
+        import workflow_outline
+        return workflow_outline.NamePattern(**document)
+
+    @staticmethod
+    def document(pattern):
+        if pattern.unknown:
+            return {"unknown": True}
+        return {"literal": pattern.literal} if pattern.literal is not None else {"prefix": pattern.prefix}
+
     def test_job_names(self):
         import workflow_outline
-        patterns = workflow_outline.job_name_patterns("""
-jobs:
-  plain:
-  named:
-    name: Build image   # a comment
-  quoted:
-    name: "go / race"
-  matrixed:
-    name: test (go ${{ matrix.go }}, ${{ matrix.os }})
-  unreadable:
-    name: ${{ inputs.label }}
-  block:
-    name: >-
-      folded
-""")
-        cases = {
-            "plain": (["plain", "plain (linux)", "plain / inner"], ["plainer", "x plain"]),
-            "named": (["Build image", "Build image (arm64)"], ["named", "Build images"]),
-            "quoted": (["go / race", "go / race / unit"], ["go / racer"]),
-            "matrixed": (["test (go 1.26, linux)"], ["test (linux)", "tests"]),
-            "unreadable": (["anything"], []),
-            "block": (["anything"], []),
-        }
-        for job_id, (shown, other) in cases.items():
-            with self.subTest(job_id):
-                self.assertTrue(all(patterns[job_id].matches(name) for name in shown))
-                self.assertFalse(any(patterns[job_id].matches(name) for name in other))
+        for case in self.JOB_NAMES["workflows"]:
+            for ending in ("\n", "\r\n"):
+                with self.subTest(case["name"], ending=ending):
+                    patterns = workflow_outline.job_name_patterns(ending.join(case["workflow"]) + ending)
+                    read = {job: self.document(p) for job, p in patterns.items()}
+                    self.assertEqual(read, case["patterns"])
+                    self.assertEqual(list(read), list(case["patterns"]), "in the workflow's order")
 
-    def test_dispatch_inputs(self):
-        import workflow_outline
-        cases = {
-            "on: workflow_dispatch\n": False,
-            "on: [push, workflow_dispatch]\n": False,
-            "on:\n  - push\n  - workflow_dispatch\n": False,
-            "on:\n  push:\n  workflow_dispatch:\n": False,
-            "on:\n  workflow_dispatch: {}\n": False,
-            "on:\n  workflow_dispatch:\n    inputs: {}\n": False,
-            "on:\n  workflow_dispatch:\n    inputs:\n      full:\n        type: boolean\n": True,
-            "on:\n  workflow_dispatch: {inputs: {full: {type: boolean}}}\n": True,
-            "on: push\n": True,
-            "on:\n  push:\n": True,
-            "jobs:\n": True,
-        }
-        for text, expected in cases.items():
-            with self.subTest(text=text):
-                self.assertEqual(workflow_outline.dispatch_takes_inputs(text), expected)
+    def test_shown_names(self):
+        for case in self.JOB_NAMES["shows"]:
+            pattern = self.pattern(case["pattern"])
+            with self.subTest(case["pattern"]):
+                self.assertEqual([name for name in case["shown"] if not pattern.matches(name)], [])
+                self.assertEqual([name for name in case["other"] if pattern.matches(name)], [])
+
+    def test_job_results(self):
+        for case in self.JOB_NAMES["results"]:
+            with self.subTest(case["name"]):
+                patterns = {job: self.pattern(document) for job, document in case["patterns"].items()}
+                passed, ambiguous = acceptance.job_results(case["jobs"], patterns)
+                self.assertEqual(passed, case["passed"])
+                self.assertEqual(sorted(ambiguous), case["ambiguous"])
 
 
 if __name__ == "__main__":
@@ -1120,6 +1294,9 @@ class ScopeAcceptanceScenario(unittest.TestCase):
                 outputs[name] = "\n".join(lines[index + 1:end])
                 index = end
             index += 1
+        # The file holds every other output, as the step wrote it.
+        self.assertEqual(json.loads(Path(outputs["outputs-file"]).read_text()),
+                         {name: value for name, value in outputs.items() if name != "outputs-file"})
         return outputs
 
     def verdict(self):
@@ -1150,8 +1327,7 @@ class ScopeAcceptanceScenario(unittest.TestCase):
                   "repository": {"full_name": REPOSITORY}}]
         api = FakeAPI([run], trunk, {self.merge: commit_document(self.repo, self.merge, iso(NOW - 700))},
                       {41: [job("scope", "success"), job("go", "success")]})
-        with patch.dict(os.environ, {"INPUT_REQUIRED": push["jobs"], "INPUT_BASE": push["base"], "INPUT_SELECTIONS": push["selections"],
-                                     "INPUT_PARENT_SELECTIONS": push["parent-selections"], "INPUT_MAX_AGE_HOURS": "",
+        with patch.dict(os.environ, {"INPUT_SCOPE": push["outputs-file"], "INPUT_MAX_AGE_HOURS": "",
                                      "INPUT_WORKFLOW": "", "INPUT_NAME": "", "INPUT_VARIABLES": "{}"}):
             return acceptance.verify({**common, "GITHUB_EVENT_NAME": "push", "GITHUB_EVENT_PATH": str(push_event),
                                       "GITHUB_RUN_ID": "42", "GITHUB_REF": "refs/heads/main"},
@@ -1229,10 +1405,7 @@ class ScopeAcceptanceScenario(unittest.TestCase):
         push_event.write_text(json.dumps({"before": z, "repository": {"default_branch": "main"}}))
         api = FakeAPI([run], [green_run | {"repository": {"full_name": REPOSITORY}}],
                       {m0: commit_document(self.repo, m0, iso(NOW - 692))}, {41: [job("scope", "success"), job("go", "success")]})
-        inputs = {"INPUT_REQUIRED": push["jobs"], "INPUT_BASE": push["base"], "INPUT_SELECTIONS": push["selections"],
-                  "INPUT_PARENT_SELECTIONS": push["parent-selections"], "INPUT_TESTED": push["tested"],
-                  "INPUT_TESTED_SELECTIONS": push["tested-selections"],
-                  "INPUT_TESTED_PARENT_SELECTIONS": push["tested-parent-selections"], "INPUT_MAX_AGE_HOURS": "",
+        inputs = {"INPUT_SCOPE": push["outputs-file"], "INPUT_MAX_AGE_HOURS": "",
                   "INPUT_WORKFLOW": "", "INPUT_NAME": "", "INPUT_VARIABLES": "{}"}
         with patch.dict(os.environ, inputs):
             verdict = acceptance.verify({**common, "GITHUB_SHA": merge, "GITHUB_EVENT_NAME": "push",
