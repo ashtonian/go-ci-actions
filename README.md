@@ -798,9 +798,10 @@ measurement, and verify fails the step when one of them is set beside
 reuse a job that checked less. `required` alone may be set beside `scope`,
 and then takes the place of the scope's `jobs`. Without
 `selections`, verify ignores `base` and requires the merge's parent to have a
-green run. With `base` empty, as when the scope selected every job, each
-selection is `"all"` and needs an `"all"` from the parent, and verify looks
-for no green run: `required` then leaves no job out for a base to vouch for.
+green run. With `base` empty, as when the scope had no commit to measure from
+(no green run on the branch, or a full run was requested), each selection is
+`"all"` and needs an `"all"` from the parent, and verify looks for no green
+run: `required` then leaves no job out for a base to vouch for.
 A workflow that derives `required` names every job whenever the scope's
 `full` is `true`. A failure with no
 input change (a flaky test, a new vulnerability advisory) is in no scope; the
@@ -940,8 +941,8 @@ write` for the artifact gateway and `CI_ARTIFACT_ENDPOINT` (a repository
 secret). Outputs (verify): `reused`, `remaining` (JSON array of the required
 jobs to run; the scope job's `jobs` output is `remaining || scope.jobs`,
 since verify does not run on pull requests), `reason` and `green_base`
-(`true`, `false`, or empty when unscoped or when verify stopped before
-asking).
+(`true`, `false`, or empty when unscoped, when the scope gave no base, or when
+verify stopped before asking).
 
 **Upgrading from v1.12.0.** Receipts are version 2: a v1.13.0 verify does not
 reuse a pull request run recorded by an older record, so the first merge of
@@ -950,8 +951,10 @@ record's `selections` input, pass verify `parent-selections`, and give the
 verify job `contents: read`. A caller that derives its own selections
 computes `parent-selections` from the scope's `parent-files`.
 
-Lookups share a 100-second deadline, with 10-second API timeouts, a 4 MiB API
-document limit, a 128 KiB receipt limit and at most 1,000 jobs per run.
+GitHub API lookups share a 100-second deadline, with 10-second timeouts, a
+4 MiB document limit and at most 1,000 jobs per run. The receipt, at most
+128 KiB, is read from the artifact store under that client's own
+[retries and timeout](docs/artifacts.md).
 `history-jobs` changes the green-base lookup from successful runs to
 completed ones and adds one jobs listing per run on `base` (`GET
 actions/runs/<id>/jobs?filter=latest`, 100 a page), newest first until one
@@ -960,15 +963,16 @@ reuse unexpectedly stops, read `reason` in the push run's acceptance step:
 
 - `no push of <sha> to another branch, and no pull request or dispatched run of <head>, validated it`:
   the merge was neither staged and validated on a branch of its own nor a
-  merge commit of a tested head. For a release, the CI workflow's acceptance
-  job did not record on the push to `release-merge/**`.
+  merge commit of a tested head. For a release, the CI workflow did not run
+  on the push to `release-merge/**`.
 - `the staged run checked <sha>, not the pushed commit <sha>`: a staged run's
   receipt names another commit than the one this push lands.
 - `checked the merge of <head> into <sha>, not into this push's parent`: the
   base moved after the pull request's last run (another pull request merged
   first), so its run did not check this tree's base, and verify had no
   `tested` for it: the caller passes neither `scope` nor the scope's `tested` outputs, or
-  the scope's log says why it rebuilt nothing (`No tested merge`). With
+  the scope's log says why it rebuilt nothing (`Tested merge: <reason>`, or
+  the notice `No tested merge`). With
   `, and the scope rebuilt the merge into <sha> for run <id>` the scope
   picked another run or base than the receipt names, as when GitHub made the
   run's merge before the trunk moved again and created the run later.
