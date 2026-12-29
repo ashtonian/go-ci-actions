@@ -1,8 +1,8 @@
 // release-please's Manifest as the runner runs it.
-import { Manifest } from 'release-please';
 import { GO_WORK_SUM, GoWorkSumPlugin, registerGoWorkSum } from './go-work-sum.mjs';
 import { FIRST_PARENT, FirstParentPlugin, registerFirstParent, runnerPlugins } from './plugin.mjs';
 import { installReleaseBody } from './release-body.mjs';
+import { Manifest } from './upstream.mjs';
 
 // runnerManifest loads branch's config and manifest files with the runner's
 // release PR body handling and plugins: first-parent over history, every

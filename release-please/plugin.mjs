@@ -1,16 +1,10 @@
 // The first-parent plugin, named in release-please-config.json's plugins, by
 // name alone or as { "type": "first-parent", "entries": "merges" | "commits" }.
-import { registerPlugin } from 'release-please';
-import { parseConventionalCommits } from 'release-please/build/src/commit.js';
-import { ROOT_PROJECT_PATH } from 'release-please/build/src/manifest.js';
-import { ManifestPlugin } from 'release-please/build/src/plugin.js';
-import { LinkedVersions } from 'release-please/build/src/plugins/linked-versions.js';
-import { CommitExclude } from 'release-please/build/src/util/commit-exclude.js';
-import { CommitSplit } from 'release-please/build/src/util/commit-split.js';
 import { messageProblems } from './commit-messages.mjs';
 import { firstParentCommits, overridingMerge, typeRanker, warnUnreadable } from './first-parent.mjs';
 import { GO_WORK_SUM, GoWorkSumPlugin } from './go-work-sum.mjs';
 import { escapeNotes } from './release-body.mjs';
+import { CommitExclude, CommitSplit, LinkedVersions, ManifestPlugin, parseConventionalCommits, registerPlugin, ROOT_PROJECT_PATH } from './upstream.mjs';
 
 export const FIRST_PARENT = 'first-parent';
 

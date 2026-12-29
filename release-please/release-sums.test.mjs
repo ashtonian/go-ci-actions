@@ -4,8 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { TagName } from 'release-please/build/src/util/tag-name.js';
-import { Version } from 'release-please/build/src/version.js';
 import { goModSum } from './gomod.mjs';
 import { privateRemote } from './private-remote.mjs';
 import { APP, BY_HAND, CHECK_CLI as CLI, CORE, GITHUB, NO_ACCOUNT, OWNER, RELEASE_BRANCH, RELEASE_PLEASE, RELEASE_PLEASE_IDENTITY, REPOSITORY, TITLE, byClone, byGitHub, env, line, manifest, provider, scratch } from './release-fixture.mjs';
@@ -13,6 +11,7 @@ import {
   DEFAULT_RELEASE_PLEASE_AUTHOR, WEB_FLOW, checkReleaseCommit, checkReleasePullRequest, corrections, pushedReleaseCommits, releaseBranchProvenance,
   releaseTag, releasesBetween, requiredSums, standingReleases,
 } from './release-sums.mjs';
+import { TagName, Version } from './upstream.mjs';
 import { workspaceFile } from './workspace-fixture.mjs';
 
 // Where the check says release-please's account came from.

@@ -13,13 +13,13 @@
 //   GITHUB_TOKEN=… node run.mjs --repo owner/name [--dry-run]
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { GitHub, VERSION } from 'release-please';
 import { fetchBranchHead, readHistory } from './first-parent.mjs';
 import { GITHUB_API_URL, githubApi } from './github-api.mjs';
 import { runnerManifest } from './manifest.mjs';
 import { awaitPushedRelease, parseMergedWait } from './merged-release.mjs';
 import { Output, outputPullRequests, outputReleases } from './outputs.mjs';
 import { DEFAULT_CONFIG_FILE, DEFAULT_MANIFEST_FILE } from './release-files.mjs';
+import { GitHub, VERSION } from './upstream.mjs';
 
 function parseOptions() {
   return parseArgs({

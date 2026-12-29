@@ -1,16 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import test from 'node:test';
-import { parseConventionalCommits } from 'release-please/build/src/commit.js';
-import { DefaultChangelogNotes } from 'release-please/build/src/changelog-notes/default.js';
-import { buildPlugin } from 'release-please/build/src/factories/plugin-factory.js';
-import { buildStrategy } from 'release-please/build/src/factory.js';
-import { LinkedVersions } from 'release-please/build/src/plugins/linked-versions.js';
-import { TagName } from 'release-please/build/src/util/tag-name.js';
-import { Version } from 'release-please/build/src/version.js';
 import { GO_WORK_SUM, GoWorkSumPlugin } from './go-work-sum.mjs';
 import { FIRST_PARENT, FirstParentLinkedVersions, FirstParentPlugin, registerFirstParent, runnerPlugins } from './plugin.mjs';
+import { buildPlugin, buildStrategy, DefaultChangelogNotes, internalSource, LinkedVersions, parseConventionalCommits, TagName, Version } from './upstream.mjs';
 
 const github = { repository: { owner: 'o', repo: 'r', defaultBranch: 'main' } };
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
@@ -235,7 +227,7 @@ test("a breaking title under GitHub's subject is the entry of a path that lists 
 // message, which holds only while the manifest parses each path's commits
 // from the object it passed to preconfigure, after every plugin's.
 test("release-please parses each path's commits after preconfigure, from the object preconfigure got", () => {
-  const source = readFileSync(createRequire(import.meta.url).resolve('release-please/build/src/manifest.js'), 'utf8');
+  const source = internalSource('manifest.js');
   const configured = source.indexOf('plugin.preconfigure(strategies, commitsPerPath');
   const parsedAfter = source.indexOf('parseConventionalCommits)(commitsPerPath[path]', configured);
   assert.ok(configured > 0 && parsedAfter > configured, 'the manifest no longer parses commitsPerPath after preconfigure');

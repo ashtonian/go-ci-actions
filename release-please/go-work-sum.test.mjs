@@ -1,14 +1,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { GitHub } from 'release-please';
-import { FileNotFoundError } from 'release-please/build/src/errors/index.js';
-import { buildPlugin } from 'release-please/build/src/factories/plugin-factory.js';
-import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
-import { Generic } from 'release-please/build/src/updaters/generic.js';
-import { Version } from 'release-please/build/src/version.js';
 import { GO_WORK_SUM, GoWorkSum, GoWorkSumPlugin, registerGoWorkSum } from './go-work-sum.mjs';
 import { goModSum, parseGoMod, parseGoWork } from './gomod.mjs';
+import { buildPlugin, FileNotFoundError, Generic, GitHub, mergeUpdates, replaceMethods, Version } from './upstream.mjs';
 import { workspaceFile } from './workspace-fixture.mjs';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
@@ -17,16 +12,17 @@ const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
 // read(path), which returns undefined for a file the branch lacks. Its
 // buildChangeSet is release-please's own, which writes a release pull
 // request's files.
-const branchOf = read => Object.assign(Object.create(GitHub.prototype), {
-  repository: { owner: 'o', repo: 'r', defaultBranch: 'main' },
-  logger: quiet,
-  async getFileContentsOnBranch(path, branch) {
-    assert.equal(branch, 'main');
-    const text = read(path);
-    if (text === undefined) throw new FileNotFoundError(path);
-    return { sha: 'sha', content: Buffer.from(text).toString('base64'), parsedContent: text, mode: '100644' };
-  },
-});
+function branchOf(read) {
+  const github = Object.assign(Object.create(GitHub.prototype), { repository: { owner: 'o', repo: 'r', defaultBranch: 'main' }, logger: quiet });
+  return replaceMethods(github, {
+    async getFileContentsOnBranch(path, branch) {
+      assert.equal(branch, 'main');
+      const text = read(path);
+      if (text === undefined) throw new FileNotFoundError(path);
+      return { sha: 'sha', content: Buffer.from(text).toString('base64'), parsedContent: text, mode: '100644' };
+    },
+  });
+}
 
 // A candidate release pull request for path at version, with a Generic
 // updater for each of files, as release-please builds a generic extra file's.

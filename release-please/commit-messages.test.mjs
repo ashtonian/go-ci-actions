@@ -5,10 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseConventionalCommits } from 'release-please/build/src/commit.js';
-import { Version } from 'release-please/build/src/version.js';
-import { DefaultVersioningStrategy } from 'release-please/build/src/versioning-strategies/default.js';
 import { checkPullRequest, entries, messageProblems, pullRequestCommits } from './commit-messages.mjs';
+import { DefaultVersioningStrategy, parseConventionalCommits, Version } from './upstream.mjs';
 
 // 4ef1715, the commit whose BREAKING CHANGE the parse 0.15.0 notes lost (#289).
 const BLOB = `fix(parse)!: read a BLOB as no decimal in parse's SQLite functions

@@ -5,17 +5,12 @@
 // configuration holds.
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { GitHub } from 'release-please';
-import { FileNotFoundError } from 'release-please/build/src/errors/index.js';
-import { mergeUpdates } from 'release-please/build/src/updaters/composite.js';
-import { Generic } from 'release-please/build/src/updaters/generic.js';
-import { TagName } from 'release-please/build/src/util/tag-name.js';
-import { Version } from 'release-please/build/src/version.js';
 import { GO_WORK_SUM } from './go-work-sum.mjs';
 import { compareSemver, parseGoMod } from './gomod.mjs';
 import { runnerManifest } from './manifest.mjs';
 import { FIRST_PARENT, linkedComponent } from './plugin.mjs';
 import { releaseTag } from './release-sums.mjs';
+import { FileNotFoundError, Generic, GitHub, mergeUpdates, replaceMethods, TagName, Version } from './upstream.mjs';
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, trace() {} };
 
@@ -55,7 +50,7 @@ function gitTree(tracked) {
 export function treeGitHub(read, { branch = 'main', tracked = [], released, unreleased = [], commits = [], strategies }) {
   const octokit = { git: { getTree: async () => ({ data: { tree: gitTree(tracked), truncated: false } }) } };
   const github = new GitHub({ repository: { owner: 'owner', repo: 'repo', defaultBranch: branch }, octokitAPIs: { octokit }, logger: quiet });
-  Object.assign(github, {
+  replaceMethods(github, {
     async getFileContentsOnBranch(path, ref) {
       if (ref !== branch) throw new Error(`read ${path} on ${ref}, not ${branch}`);
       const text = read(path);
